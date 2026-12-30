@@ -5,11 +5,12 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # assets: one row per distinct file content; locations: every path that content was seen at. A moved file is
 # therefore never processed twice, and exact duplicates are simply assets with several locations.
-# parts: the text of an asset. An image has at most one part; a document has several, each from one page.
+# parts: the text of an asset. An image has at most one part; a document has several, each from one page; a video or
+# sound file has one for every few sentences, with the time of each line.
 #
 # AUTOINCREMENT: ids are never reused, so vectors held in memory cannot be taken for those of something newer.
 PARTS = """
@@ -41,14 +42,28 @@ CREATE TABLE corrections (       -- what a person said about the category of a f
   PRIMARY KEY (asset_id, category)
 );
 """
-SCHEMA = (
-    """
-CREATE TABLE folders (path TEXT PRIMARY KEY);
-CREATE TABLE excluded (path TEXT PRIMARY KEY);
+MEDIA = """
+ALTER TABLE parts ADD COLUMN times TEXT;                          -- JSON: seconds at which each line begins
+ALTER TABLE parts ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0;   -- 1: said, 0: seen
+CREATE TABLE scenes (            -- what videos look like: one row for every view
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  asset_id INTEGER NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
+  time REAL NOT NULL,            -- seconds
+  model_id TEXT NOT NULL,
+  vector BLOB NOT NULL,
+  UNIQUE (asset_id, time, model_id)
+);
+CREATE TABLE reading (           -- how far an unfinished video or sound file has been read, in seconds
+  asset_id INTEGER PRIMARY KEY REFERENCES assets (id) ON DELETE CASCADE,
+  picture REAL NOT NULL DEFAULT 0,
+  sound REAL NOT NULL DEFAULT 0
+);
+"""
+ASSETS = """
 CREATE TABLE assets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   sha256 TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image', 'document')),
+  kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image', 'document', 'video', 'audio')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
   error TEXT,                    -- why it failed, or what was left out
   width INTEGER,
@@ -56,10 +71,19 @@ CREATE TABLE assets (
   pages INTEGER,
   fingerprint INTEGER,           -- see search/duplicates.py
   taken_at TEXT NOT NULL,        -- local time, ISO 8601, no zone
-  date_source TEXT NOT NULL CHECK (date_source IN ('exif', 'filename', 'mtime'))
+  date_source TEXT NOT NULL CHECK (date_source IN ('exif', 'filename', 'mtime')),  -- exif: any date in the file
+  seconds REAL                   -- length of a video or sound file
 );
 CREATE INDEX assets_taken_at ON assets (taken_at);
 CREATE INDEX assets_status ON assets (status);
+"""
+SCHEMA = (
+    """
+CREATE TABLE folders (path TEXT PRIMARY KEY);
+CREATE TABLE excluded (path TEXT PRIMARY KEY);
+"""
+    + ASSETS
+    + """
 CREATE TABLE locations (
   path TEXT PRIMARY KEY,
   asset_id INTEGER NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
@@ -77,6 +101,7 @@ CREATE TABLE embeddings (        -- what images look like
 """
     + PARTS
     + CORRECTIONS
+    + MEDIA
 )
 MIGRATIONS = {
     1: """
@@ -93,6 +118,21 @@ DROP TABLE asset_text;
 ALTER TABLE assets DROP COLUMN ocr_text;
 """,
     2: "ALTER TABLE assets ADD COLUMN fingerprint INTEGER;" + CORRECTIONS,
+    # SQLite cannot change a CHECK, so the table is made anew. Rows that refer to it stay as they are, because foreign
+    # keys are off during an upgrade.
+    3: """
+"""
+    + ASSETS.replace("TABLE assets", "TABLE new_assets").split("CREATE INDEX")[0]
+    + """
+INSERT INTO new_assets
+  (id, sha256, kind, status, error, width, height, pages, fingerprint, taken_at, date_source)
+  SELECT id, sha256, kind, status, error, width, height, pages, fingerprint, taken_at, date_source FROM assets;
+DROP TABLE assets;
+ALTER TABLE new_assets RENAME TO assets;
+CREATE INDEX assets_taken_at ON assets (taken_at);
+CREATE INDEX assets_status ON assets (status);
+"""
+    + MEDIA,
 }
 
 
@@ -102,13 +142,14 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
-    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA foreign_keys = OFF")  # some builds of SQLite have it on
     conn.execute("PRAGMA secure_delete = ON")
     try:
         _upgrade(conn, path)
     except BaseException:
         conn.close()  # rolls back an unfinished upgrade
         raise
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 

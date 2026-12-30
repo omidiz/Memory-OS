@@ -13,7 +13,7 @@ from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 from watchdog.observers.api import ObservedWatch
 
-from memory_os.ingest.scanner import EXTENSIONS
+from memory_os.ingest.scanner import KINDS
 
 QUIET = (
     3.0  # seconds without changes before looking, so that files are not read while being written
@@ -74,7 +74,7 @@ class Watcher(FileSystemEventHandler):
             return
         paths = [Path(os.fsdecode(p)) for p in (event.src_path, event.dest_path) if p]
         if event.is_directory or any(
-            p.suffix.lower() in EXTENSIONS and not p.name.startswith(".") for p in paths
+            p.suffix.lower() in KINDS and not p.name.startswith(".") for p in paths
         ):
             self._last = time.monotonic()
             self._changed.set()

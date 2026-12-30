@@ -22,6 +22,8 @@ _FRAME = {
     عکس عکسی عکسو عکسم عکس‌های عکسای تصویرهای تصویر تصویری تصویرو تصاویر اسکرین‌شات اسکرین‌شاتی اسکرینشات اسکرینشاتی
     فایل فایلی سندی سندها سندهای یادداشتی یادداشت‌ها یادداشت‌های متنی pdf پی‌دی‌اف ذخیره کرده کردم گرفته گرفتم دیده دیدم داشتم پیدا پیداش کن کنی بگرد دنبال نشون نشان بده لطفا لطفاً
     برام برایم من می‌خوام می‌خواهم موضوعش
+    ویدئو ویدیو ویدئویی ویدیویی ویدئوی ویدیوی ویدئوها ویدیوها ویدئوهای ویدیوهای فیلمی فیلمو کلیپی video
+    ویس ویسی ویسو صوتی حرف میزد می‌زد میزدن می‌زدن می‌زدیم می‌گفت میگفت می‌گفتن می‌گفتند صحبت می‌کرد میکرد می‌کردن می‌کردند
     the a an that this photo picture image screenshot of i saved took saw about find show me please was where
     """.split()
 }
@@ -29,7 +31,11 @@ _KINDS = {
     "image": """عکس عکسی عکسو عکسم عکس‌های عکسای تصویر تصویری تصویرو تصاویر تصویرهای اسکرین‌شات اسکرین‌شاتی اسکرینشات اسکرینشاتی
         photo picture image screenshot""",
     "document": "سند سندی سندها سندهای یادداشت یادداشتی یادداشتم یادداشت‌ها یادداشت‌های متن متنی نوشته جزوه pdf پی‌دی‌اف document note",
+    "video": "ویدئو ویدیو ویدئویی ویدیویی ویدئوی ویدیوی ویدئوها ویدیوها ویدئوهای ویدیوهای فیلمی فیلمو کلیپی video",
+    "audio": "ویس ویسی ویسو صوتی",
 }
+# These say what is looked for only at the beginning: "فیلم تولد", but not "بلیت فیلم".
+_LEADING = {fold("فیلم"): "video", fold("کلیپ"): "video", fold("پادکست"): "audio"}
 _KIND_OF = {fold(word): kind for kind, words in _KINDS.items() for word in words.split()}
 # Too common to mean anything as keywords, but kept for the image model, which reads the sentence.
 _STOP = _FRAME | {
@@ -50,7 +56,7 @@ class Query:
     description: str  # for the image model
     keywords: list[str]  # folded, for the text in images
     period: Period | None
-    kind: str | None = None  # "image" or "document", if the request names one
+    kind: str | None = None  # "image", "document", "video" or "audio", if the request names one
 
 
 def parse(text: str, today: date) -> Query:
@@ -58,6 +64,8 @@ def parse(text: str, today: date) -> Query:
     words = _WORD.findall(rest)
     kinds = {_KIND_OF[fold(w)] for w in words if fold(w) in _KIND_OF}
     words = [w for w in words if fold(w) not in _FRAME]
+    if len(words) > 1 and not kinds and fold(words[0]) in _LEADING:
+        kinds = {_LEADING[fold(words.pop(0))]}
     while words and fold(words[0]) in _LINK:  # left over where the frame was cut off
         words.pop(0)
     while words and fold(words[-1]) in _LINK:

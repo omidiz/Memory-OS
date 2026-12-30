@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import sqlite3
@@ -14,11 +15,16 @@ from PIL import Image
 from memory_os import library
 from memory_os.config import Paths
 from memory_os.db import transaction
-from memory_os.ingest import documents
+from memory_os.ingest import documents, media
 from memory_os.ingest.dates import taken_at
 
 IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
-EXTENSIONS = IMAGES | documents.EXTENSIONS
+KINDS = {
+    **dict.fromkeys(IMAGES, "image"),
+    **dict.fromkeys(documents.EXTENSIONS, "document"),
+    **dict.fromkeys(media.VIDEO, "video"),
+    **dict.fromkeys(media.AUDIO, "audio"),
+}
 # Full of text files that nobody means to search for.
 SKIPPED_FOLDERS = {"node_modules", "__pycache__", "venv", "site-packages"}
 
@@ -73,7 +79,7 @@ def _files(folder: Path, excluded: set[str], errors: list[OSError]) -> Iterator[
             path = base / name
             if (
                 not name.startswith(".")
-                and path.suffix.lower() in EXTENSIONS
+                and path.suffix.lower() in KINDS
                 and str(path) not in excluded
                 and not path.is_symlink()
             ):
@@ -98,7 +104,7 @@ def _record(conn: sqlite3.Connection, path: Path) -> bool:
         if row is None:
             asset_id = conn.execute(
                 "INSERT INTO assets (sha256, kind, taken_at, date_source) VALUES (?, ?, ?, ?)",
-                (sha256, "image" if path.suffix.lower() in IMAGES else "document", date, source),
+                (sha256, KINDS[path.suffix.lower()], date, source),
             ).lastrowid
         else:
             asset_id = row["id"]
@@ -117,9 +123,12 @@ def _record(conn: sqlite3.Connection, path: Path) -> bool:
 
 
 def _date(path: Path, mtime: float) -> tuple[str, str]:
-    try:
-        with Image.open(path) as image:
-            date, source = taken_at(path, image, mtime)
-    except Exception:  # a document, or a damaged image, which the worker reports
-        date, source = taken_at(path, None, mtime)
-    return date.isoformat(), source
+    kind, date = KINDS[path.suffix.lower()], None
+    with contextlib.suppress(Exception):  # a damaged file, which the worker reports
+        if kind == "image":
+            with Image.open(path) as image:
+                date = taken_at(path, image, mtime)
+        elif kind != "document":
+            date = taken_at(path, None, mtime, recorded=media.Media(path).recorded_at())
+    day, source = date or taken_at(path, None, mtime)
+    return day.isoformat(), source

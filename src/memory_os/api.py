@@ -7,6 +7,7 @@
 """
 
 import io
+import json
 import secrets
 import sqlite3
 import subprocess
@@ -24,7 +25,8 @@ from pydantic import BaseModel
 
 from memory_os import library
 from memory_os.engine import Engine
-from memory_os.ingest import documents
+from memory_os.ingest import documents, media
+from memory_os.ingest.worker import THUMB_SIDE
 from memory_os.query_dates import Period
 from memory_os.search import categories, duplicates, service
 from memory_os.search.query import snippet
@@ -40,6 +42,11 @@ MEDIA_TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
     ".bmp": "image/bmp", ".gif": "image/gif", ".tif": "image/tiff", ".tiff": "image/tiff",
     ".pdf": "application/pdf",
+    # What browsers can play. They judge by the content, and refuse to try "video/quicktime".
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
+    ".mkv": "video/webm", ".3gp": "video/3gpp",
+    ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg", ".oga": "audio/ogg",
+    ".opus": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac",
 }  # fmt: skip
 
 
@@ -105,7 +112,7 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
         conn: Conn,
         start: date | None = None,
         end: date | None = None,
-        kind: Literal["image", "document"] | None = None,
+        kind: Literal["image", "document", "video", "audio"] | None = None,
         category: Category | None = None,
     ) -> service.Filter:
         period = Period(start or date.min, end or date.max) if start or end else None
@@ -117,12 +124,12 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
     Chosen = Annotated[service.Filter, Depends(chosen)]
 
     def card(conn: sqlite3.Connection, asset_id: int, part_id: int | None = None) -> dict:
-        """``part_id`` is the text to show; without it, the first of the file."""
+        """``part_id`` is the text to show; without it, the first of the file, but for videos the first that is said."""
         row = conn.execute(
             """SELECT a.id, a.kind, a.width, a.height, a.pages, a.taken_at, a.date_source, a.error AS note,
-                      p.page, coalesce(p.text, '') AS text
+                      a.seconds, p.page, coalesce(p.text, '') AS text
                FROM assets a LEFT JOIN parts p
-                 ON p.id = coalesce(?, (SELECT min(id) FROM parts WHERE asset_id = a.id))
+                 ON p.id = coalesce(?, (SELECT id FROM parts WHERE asset_id = a.id ORDER BY spoken DESC, id LIMIT 1))
                WHERE a.id = ?""",
             (part_id, asset_id),
         ).fetchone()
@@ -158,6 +165,7 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
                 {
                     **item,
                     "in_period": hit.in_period,
+                    "time": hit.time,
                     "snippet": snippet(item["text"], hit.matched) if hit.part_id else [],
                 }
                 for hit in results.hits[offset:]
@@ -230,6 +238,48 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
         return Response(
             buffer.getvalue(), media_type="image/webp", headers={"Cache-Control": "no-store"}
         )
+
+    @app.get("/api/assets/{asset_id}/frame")
+    def frame(
+        conn: Conn, asset_id: int, time: Annotated[float, Query(ge=0, le=media.LIMIT)]
+    ) -> Response:
+        """A small picture of a video at that time."""
+        path = file_of(conn, asset_id)
+        if path.suffix.lower() not in media.VIDEO:
+            raise HTTPException(404)
+        try:
+            image = media.Media(path).frame(time)
+        except (OSError, ValueError, media.MediaError) as error:  # PyAV's errors are among them
+            raise HTTPException(422, "The video cannot be read") from error
+        if image is None:
+            raise HTTPException(404)
+        image.thumbnail((THUMB_SIDE, THUMB_SIDE))
+        buffer = io.BytesIO()
+        image.save(buffer, "WEBP", quality=80)
+        return Response(
+            buffer.getvalue(), media_type="image/webp", headers={"Cache-Control": "no-store"}
+        )
+
+    @app.get("/api/assets/{asset_id}/moments")
+    def moments(conn: Conn, asset_id: int) -> dict:
+        """Everything in a video or sound file that has a time."""
+        sha_of(conn, asset_id)
+        scenes = conn.execute(
+            "SELECT DISTINCT time FROM scenes WHERE asset_id = ? ORDER BY time", (asset_id,)
+        )
+        parts = conn.execute(
+            "SELECT text, times, spoken FROM parts WHERE asset_id = ? AND times IS NOT NULL",
+            (asset_id,),
+        )
+        lines = [
+            {"time": time, "text": line, "spoken": bool(part["spoken"])}
+            for part in parts
+            for time, line in zip(json.loads(part["times"]), part["text"].splitlines(), strict=True)
+        ]
+        return {
+            "scenes": [row["time"] for row in scenes],
+            "lines": sorted(lines, key=lambda line: line["time"]),
+        }
 
     @app.post("/api/assets/{asset_id}/reveal", status_code=204)
     def reveal(conn: Conn, asset_id: int) -> None:

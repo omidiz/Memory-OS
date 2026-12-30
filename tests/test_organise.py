@@ -1,5 +1,6 @@
 import io
 import shutil
+import sqlite3
 from datetime import date
 from pathlib import Path
 
@@ -150,11 +151,14 @@ def test_categories_and_corrections(engine, conn, pictures, draw, monkeypatch):
 
 
 def test_an_index_from_version_2_is_upgraded(tmp_path):
-    conn = db.connect(tmp_path / "a.db")
-    conn.executescript(
+    old = sqlite3.connect(tmp_path / "a.db")
+    old.executescript(
+        (Path(__file__).parent / "data" / "schema_v3.sql").read_text(encoding="utf-8")
+    )
+    old.executescript(
         "DROP TABLE corrections; ALTER TABLE assets DROP COLUMN fingerprint; PRAGMA user_version = 2"
     )
-    conn.close()
+    old.close()
     conn = db.connect(tmp_path / "a.db")
     assert conn.execute("SELECT fingerprint FROM assets").fetchall() == []
     assert conn.execute("SELECT * FROM corrections").fetchall() == []

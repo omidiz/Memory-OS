@@ -11,6 +11,7 @@ from PIL import Image
 
 from memory_os.config import Paths
 from memory_os.engine import Engine
+from memory_os.models.base import Segment
 
 COLOURS = {"قرمز": (220, 20, 20), "سبز": (20, 200, 20), "آبی": (20, 20, 220)}
 
@@ -77,13 +78,43 @@ class FakeTextEmbedder:
         return _unit(np.array([*topics, 0.0 if any(topics) else 1.0], np.float32))
 
 
+class FakeSpeech:
+    """Hears the sentences a test wrote down: (start, end, text), in the seconds of the only sound file."""
+
+    engine_id = "fake-speech"
+
+    def __init__(self):
+        self.sentences: list[tuple[float, float, str]] = []
+        self.heard = 0.0  # seconds
+        self.position = 0.0
+
+    def download(self):
+        pass
+
+    def release(self):
+        pass
+
+    def listen(self, sound):
+        """The loudness of the sound says where it is, see `film` in test_media."""
+        begin = float(np.abs(sound[:160]).max()) * 1000
+        seconds = len(sound) / 16_000
+        self.heard += seconds
+        return [
+            Segment(max(0.0, a - begin), b - begin, text)
+            for a, b, text in self.sentences
+            if begin <= a < begin + seconds
+        ], seconds
+
+
 def _unit(v):
     return (v / np.linalg.norm(v)).astype(np.float32)
 
 
 @pytest.fixture
 def engine(tmp_path: Path) -> Engine:
-    return Engine(Paths(tmp_path / "home"), FakeEmbedder(), FakeOcr(), FakeTextEmbedder())
+    return Engine(
+        Paths(tmp_path / "home"), FakeEmbedder(), FakeOcr(), FakeTextEmbedder(), FakeSpeech()
+    )
 
 
 @pytest.fixture

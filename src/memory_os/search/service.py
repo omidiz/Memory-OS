@@ -1,4 +1,5 @@
-"""Hybrid search. Three rankings are merged: words in the text, what the text means, and what an image looks like."""
+"""Hybrid search. Three rankings are merged: words in the text, what the text means, and what an image or a scene
+of a video looks like."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import numpy as np
 from memory_os.query_dates import Period, jalali_months
 from memory_os.search.fusion import by_rank
 from memory_os.search.query import MIN_PREFIX, Query, matches, parse
+from memory_os.text_fa import tokens
 
 if TYPE_CHECKING:
     from memory_os.engine import Engine
@@ -34,6 +36,7 @@ MEANING_WEIGHT = {
     "document": ((0.82, 0.7), (0.85, 0.98), (0.90, 2.0)),
     "image": ((0.83, 0.0), (0.85, 0.98), (0.90, 2.0)),
 }
+MEANING_WEIGHT["video"] = MEANING_WEIGHT["audio"] = MEANING_WEIGHT["document"]
 KIND_BOOST = (
     2.0  # "the photo that ..." or "the note about ..." in the query; a preference, like the period
 )
@@ -47,7 +50,7 @@ class Filter:
     """Chosen by the person, so it hides everything else. A period written in the query is just a preference."""
 
     period: Period | None = None
-    kind: str | None = None  # "image" or "document"
+    kind: str | None = None  # "image", "document", "video" or "audio"
     assets: frozenset[int] | None = None
 
     SQL = (
@@ -69,6 +72,7 @@ class Hit:
     part_id: int | None = None  # the text that fits best
     by_text: bool = False
     matched: tuple[str, ...] = ()  # query keywords found in that text
+    time: float | None = None  # seconds; the best moment of a video or sound file
 
 
 @dataclass(frozen=True)
@@ -108,16 +112,12 @@ def search(
         CANDIDATES * PARTS_PER_ASSET,
     )
     meaning_parts = _best_parts(meanings, parts)
-    images = ids_in(conn, Filter(kind="image"))
+    kinds = dict(map(tuple, conn.execute("SELECT id, kind FROM assets")))
     similar = by_rank(
-        {
-            a: _meaning_weight(meanings[p], "image" if a in images else "document")
-            for a, p in meaning_parts.items()
-        }
+        {a: _meaning_weight(meanings[p], kinds.get(a, "image")) for a, p in meaning_parts.items()}
     )
-    looks = engine.looks.nearest(
-        conn, engine.embedder.embed_text(query.description), ids_in(conn, only), CANDIDATES
-    )
+    look = engine.embedder.embed_text(query.description)
+    looks, scene_of = _looks(conn, engine, look, only)
     alike = by_rank(dict.fromkeys(looks, 1.0))
     named = by_rank(coverage)
 
@@ -132,11 +132,52 @@ def search(
         part = word_parts.get(asset)
         if part is None and by_meaning > 0 and by_meaning >= by_look:
             part = meaning_parts[asset]
-        hits.append(
-            Hit(asset, score, asset in dated, part, asset in word_parts, tuple(words.get(part, ())))
-        )
+        matched = tuple(words.get(part, ()))
+        scene = scene_of.get(asset) if part is None else None
+        hits.append(Hit(asset, score, asset in dated, part, asset in word_parts, matched, scene))
     hits = sorted(hits, key=lambda hit: (-hit.score, hit.asset_id))[:limit]
-    return Results(query, hits)
+    return Results(query, [_with_time(conn, hit) for hit in hits])
+
+
+def _looks(
+    conn: sqlite3.Connection,
+    engine: Engine,
+    vector: np.ndarray,
+    only: Filter,
+    limit: int = CANDIDATES,
+) -> tuple[list[int], dict[int, float]]:
+    """Images and videos, most similar first, and the time of the best scene of each video."""
+    found = engine.looks.nearest(conn, vector, ids_in(conn, only), limit)
+    scenes = {
+        row["id"]: row
+        for row in conn.execute(
+            f"""SELECT s.id, s.asset_id, s.time FROM scenes s JOIN assets a ON a.id = s.asset_id
+                WHERE {Filter.SQL} AND a.status = 'done'""",
+            only.values,
+        )
+    }
+    best = {}
+    for scene, cosine in engine.scenes.nearest(
+        conn, vector, scenes, limit * PARTS_PER_ASSET
+    ).items():
+        asset = scenes[scene]["asset_id"]
+        if asset not in best:
+            best[asset] = scenes[scene]["time"]
+            found[asset] = cosine
+    return sorted(found, key=lambda a: -found[a])[:limit], best
+
+
+def _with_time(conn: sqlite3.Connection, hit: Hit) -> Hit:
+    """The line with most of the keywords says when."""
+    if hit.part_id is None:
+        return hit
+    row = conn.execute("SELECT text, times FROM parts WHERE id = ?", (hit.part_id,)).fetchone()
+    if row is None or row["times"] is None:
+        return hit
+    times = json.loads(row["times"])
+    lines = [tokens(line) for line in row["text"].splitlines()]
+    found = [sum(any(matches(w, k) for w in line) for k in hit.matched) for line in lines]
+    return replace(hit, time=times[found.index(max(found))])
 
 
 def _meaning_weight(similarity: float, kind: str) -> float:
@@ -146,32 +187,33 @@ def _meaning_weight(similarity: float, kind: str) -> float:
 def similar_to(
     conn: sqlite3.Connection, engine: Engine, asset_id: int, limit: int = 60
 ) -> list[int]:
-    """Images that look alike, or documents about the same things."""
+    """Images or videos that look alike, or documents or recordings about the same things."""
     kind = conn.execute("SELECT kind FROM assets WHERE id = ?", (asset_id,)).fetchone()["kind"]
     only = Filter(kind=kind)
-    if kind == "image":
-        rows = conn.execute(
-            "SELECT vector FROM embeddings WHERE asset_id = ? AND model_id = ?",
-            (asset_id, engine.looks.model_id),
-        ).fetchall()
-        allowed = ids_in(conn, only) - {asset_id}
-    else:
-        rows = conn.execute(
-            """SELECT v.vector FROM part_vectors v JOIN parts p ON p.id = v.part_id
-               WHERE p.asset_id = ? AND v.model_id = ?""",
-            (asset_id, engine.meanings.model_id),
-        ).fetchall()
-        allowed = {part: asset for part, asset in parts_in(conn, only).items() if asset != asset_id}
+    source, model = {
+        "image": ("SELECT vector FROM embeddings", engine.looks.model_id),
+        "video": ("SELECT vector FROM scenes", engine.scenes.model_id),
+    }.get(
+        kind,
+        (
+            "SELECT v.vector, p.asset_id, v.model_id FROM part_vectors v JOIN parts p ON p.id = v.part_id",
+            engine.meanings.model_id,
+        ),
+    )
+    rows = conn.execute(
+        f"{source} WHERE asset_id = ? AND model_id = ?", (asset_id, model)
+    ).fetchall()
     if not rows:
         return []
     vector = np.mean([np.frombuffer(row["vector"], np.float32) for row in rows], axis=0)
-    if kind == "image":
-        return list(engine.looks.nearest(conn, vector, allowed, limit))
-    return list(
-        _best_parts(
-            engine.meanings.nearest(conn, vector, allowed, limit * PARTS_PER_ASSET), allowed
+    if kind in ("image", "video"):
+        found, _ = _looks(conn, engine, vector, only, limit + 1)
+    else:
+        parts = parts_in(conn, only)
+        found = _best_parts(
+            engine.meanings.nearest(conn, vector, parts, (limit + 1) * PARTS_PER_ASSET), parts
         )
-    )[:limit]
+    return [asset for asset in found if asset != asset_id][:limit]
 
 
 def _by_words(conn: sqlite3.Connection, keywords: list[str], only: Filter) -> dict[int, list[str]]:
@@ -182,7 +224,7 @@ def _by_words(conn: sqlite3.Connection, keywords: list[str], only: Filter) -> di
     rows = conn.execute(
         f"""SELECT t.rowid AS id, t.body FROM part_text t JOIN parts p ON p.id = t.rowid
             JOIN assets a ON a.id = p.asset_id
-            WHERE part_text MATCH ? AND {Filter.SQL} ORDER BY bm25(part_text) LIMIT ?""",
+            WHERE part_text MATCH ? AND {Filter.SQL} AND a.status = 'done' ORDER BY bm25(part_text) LIMIT ?""",
         (match, *only.values, CANDIDATES * PARTS_PER_ASSET),
     ).fetchall()
     found = {}
@@ -215,7 +257,8 @@ def ids_in(conn: sqlite3.Connection, only: Filter) -> set[int]:
 def parts_in(conn: sqlite3.Connection, only: Filter) -> dict[int, int]:
     """Part -> asset."""
     rows = conn.execute(
-        f"SELECT p.id, p.asset_id FROM parts p JOIN assets a ON a.id = p.asset_id WHERE {Filter.SQL}",
+        f"""SELECT p.id, p.asset_id FROM parts p JOIN assets a ON a.id = p.asset_id
+            WHERE {Filter.SQL} AND a.status = 'done'""",
         only.values,
     )
     return {row["id"]: row["asset_id"] for row in rows}

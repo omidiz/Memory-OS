@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 import numpy as np
@@ -48,4 +49,27 @@ class TextEmbedder(Protocol):
 
     def embed_query(self, text: str) -> np.ndarray:
         """L2-normalised float32 vector in the same space as the passages."""
+        ...
+
+
+@dataclass(frozen=True)
+class Segment:
+    """Something said, usually a sentence."""
+
+    start: float  # seconds
+    end: float
+    text: str
+
+
+class SpeechEngine(Protocol):
+    engine_id: str
+
+    def download(self) -> None: ...
+
+    def listen(self, sound: np.ndarray) -> tuple[list[Segment], float]:
+        """What is said in the first 30 seconds of mono float32 sound at 16 kHz, and how many seconds that covers."""
+        ...
+
+    def release(self) -> None:
+        """Free the memory of the model until it is needed again."""
         ...
