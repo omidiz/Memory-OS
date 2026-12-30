@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -43,6 +44,21 @@ VARIANTS = {
 }
 DEFAULT_VARIANT = "base-224"
 
+# A Persian query is close to every picture with Persian writing on it, whatever the writing says, so screenshots
+# crowd out photos. Subtracting half of what all queries of a language have in common removes that pull. These
+# phrases stand for "any query"; their exact words matter little (docs/benchmarks.md).
+CENTRE = 0.5
+_TYPICAL = {
+    "fa": """یک گربه|سگ در پارک|غذای خوشمزه روی میز|کوه و جنگل|ساحل دریا|خیابان شلوغ شهر|ماشین|ساختمان قدیمی
+        |چند نفر دور هم|کودک در حال بازی|گل و گیاه|آسمان آبی|کتاب و دفتر|نمودار و جدول|صفحهٔ گوشی|پیام و گفتگو
+        |رسید و فاکتور|نقشه|لباس|ورزش|اتاق و مبل|غروب آفتاب|حیوان وحشی|کامپیوتر""",
+    "en": """a cat|a dog in the park|tasty food on a table|mountains and forest|the beach|a busy city street|a car
+        |an old building|a group of people|a child playing|flowers and plants|blue sky|books and notes
+        |a chart and a table|a phone screen|messages and chat|a receipt and an invoice|a map|clothes|sport
+        |a room with a sofa|sunset|a wild animal|a computer""",
+}
+_PERSIAN = re.compile("[\u0600-\u06ff]")
+
 
 class SiglipEmbedder:
     """Each encoder loads on first use: searching never loads the image encoder."""
@@ -53,6 +69,7 @@ class SiglipEmbedder:
         vision: str = "q4",
         text: str = "q4f16",
         threads: int | None = None,
+        centre: float = CENTRE,
     ):
         """``vision`` and ``text``: the precision of each encoder ("fp32", "q4", ...).
 
@@ -60,6 +77,8 @@ class SiglipEmbedder:
         self.variant = VARIANTS[variant]
         self.precision = {"vision": vision, "text": text}
         self.threads = threads
+        self.centre = centre
+        self._common: dict[str, np.ndarray] = {}
         # Only the image encoder decides what is stored, so the text encoder can change without re-indexing.
         self.model_id = f"siglip2-{variant}-{vision}"
 
@@ -107,11 +126,19 @@ class SiglipEmbedder:
         return _unit(self._vision.run(["pooler_output"], {"pixel_values": pixels})[0])
 
     def embed_text(self, text: str) -> np.ndarray:
+        vector = self._encode([text])[0]
+        if not self.centre:
+            return vector
+        language = "fa" if _PERSIAN.search(text) else "en"
+        if language not in self._common:
+            phrases = [phrase.strip() for phrase in _TYPICAL[language].split("|")]
+            self._common[language] = self._encode(phrases).mean(0)
+        return _unit(vector - self.centre * self._common[language])
+
+    def _encode(self, texts: Sequence[str]) -> np.ndarray:
         # The model was trained on lower-cased text; tokenizer.json does not do it by itself.
-        ids = _fixed_length(self._tokenizer.encode(text.lower()).ids)
-        return _unit(
-            self._text.run(["pooler_output"], {"input_ids": np.array([ids], np.int64)})[0]
-        )[0]
+        ids = [_fixed_length(self._tokenizer.encode(text.lower()).ids) for text in texts]
+        return _unit(self._text.run(["pooler_output"], {"input_ids": np.array(ids, np.int64)})[0])
 
 
 def _fixed_length(ids: list[int]) -> list[int]:

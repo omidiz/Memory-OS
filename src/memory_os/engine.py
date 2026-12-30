@@ -66,7 +66,7 @@ class Engine:
 
         def load() -> None:
             with contextlib.suppress(Exception):  # the first search will report the problem
-                self.embedder.embed_text("")
+                self.embedder.embed_text("تصویر")
 
         threading.Thread(target=load, name="warm-up", daemon=True).start()
 

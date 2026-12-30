@@ -80,6 +80,9 @@ def main() -> None:
     parser.add_argument("--threads", type=int)
     parser.add_argument("--max-queries", type=int, default=2000)
     parser.add_argument(
+        "--centre", type=float, default=0.0, help="0 measures the model alone; the app uses 0.5"
+    )
+    parser.add_argument(
         "--frame",
         choices=["raw", "parsed"],
         help="wrap each Persian caption in an everyday request, and search with it as it is or after our query parsing",
@@ -87,7 +90,7 @@ def main() -> None:
     args = parser.parse_args()
     fetch()
     for spec in args.models:
-        model = SiglipEmbedder(*spec.split(":"), threads=args.threads)
+        model = SiglipEmbedder(*spec.split(":"), threads=args.threads, centre=args.centre)
         keys, _ = load(args.images, "fa")
         vectors, image_ms = image_vectors(model, keys)
         for lang in args.langs:
@@ -114,6 +117,7 @@ def main() -> None:
                         "model": spec,
                         "lang": lang,
                         "frame": args.frame,
+                        "centre": args.centre,
                         "images": len(keys),
                         "queries": len(r),
                         **{f"R@{k}": round(100 * float((r <= k).mean()), 1) for k in (1, 5, 10)},

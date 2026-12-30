@@ -20,7 +20,7 @@ from memory_os import library
 from memory_os.config import Paths
 from memory_os.engine import Engine
 from memory_os.models.ocr import KetabOcr
-from memory_os.models.siglip import SiglipEmbedder
+from memory_os.models.siglip import CENTRE, SiglipEmbedder
 from memory_os.search import service
 from retrieval import DATA as PHOTOS
 from retrieval import fetch, load
@@ -53,6 +53,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--photos", type=int, default=150)
     parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--centre", type=float, default=CENTRE)
     args = parser.parse_args()
     fetch()
     files = LIBRARY / "files"
@@ -64,7 +65,9 @@ def main() -> None:
         shutil.copy2(path, files)
 
     engine = Engine(
-        Paths(LIBRARY / "home"), SiglipEmbedder(threads=args.threads), KetabOcr(args.threads)
+        Paths(LIBRARY / "home"),
+        SiglipEmbedder(threads=args.threads, centre=args.centre),
+        KetabOcr(args.threads),
     )
     conn = engine.connect()
     library.add_folder(conn, engine.paths, files)
