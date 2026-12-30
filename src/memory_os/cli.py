@@ -104,7 +104,7 @@ def serve(
     url = f"http://127.0.0.1:{port}/?token={token}"
     typer.echo(f"Memory OS is at {url}\nThe link is private to this run. Press Ctrl+C to stop.")
     engine.warm_up()
-    engine.index_in_background()
+    engine.watch()
     if open_browser:
         webbrowser.open(url)
     try:

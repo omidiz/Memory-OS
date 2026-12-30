@@ -24,6 +24,7 @@ dependencies = [
   "tokenizers>=1.0.1,<2",
   "typer>=0.12",
   "uvicorn>=0.30",
+  "watchdog>=6,<8",
 ]
 
 [project.scripts]

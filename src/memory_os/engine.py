@@ -8,9 +8,10 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from memory_os import db
+from memory_os import db, library
 from memory_os.config import Paths, worker_threads
 from memory_os.ingest.scanner import ScanReport, scan
+from memory_os.ingest.watcher import Watcher
 from memory_os.ingest.worker import process_pending
 from memory_os.models.base import ImageEmbedder, OcrEngine, TextEmbedder
 from memory_os.search.vectors import VectorIndex
@@ -49,6 +50,7 @@ class Engine:
         self._stop = threading.Event()
         self._again = False
         self._thread: threading.Thread | None = None
+        self.watcher: Watcher | None = None
 
     def connect(self) -> sqlite3.Connection:
         return db.connect(self.paths.db)
@@ -58,6 +60,8 @@ class Engine:
     ) -> ScanReport:
         conn = self.connect()
         try:
+            if self.watcher:  # before reading, so that no change falls between the two
+                self.watcher.sync(library.folders(conn))
             report = scan(conn, self.paths)
             process_pending(
                 conn,
@@ -81,6 +85,12 @@ class Engine:
                 self.text_embedder.embed_query("متن")
 
         threading.Thread(target=load, name="warm-up", daemon=True).start()
+
+    def watch(self) -> None:
+        """Index now, and again whenever files change."""
+        self.watcher = Watcher(self.index_in_background)
+        self.watcher.start()
+        self.index_in_background()
 
     def index_in_background(self) -> None:
         """Start indexing, or make the current run look again when it is finished."""
@@ -109,5 +119,7 @@ class Engine:
 
     def close(self) -> None:
         self._stop.set()
+        if self.watcher:
+            self.watcher.close()
         if self._thread:
             self._thread.join(timeout=30)
