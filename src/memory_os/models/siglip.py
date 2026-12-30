@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
@@ -58,6 +60,15 @@ _TYPICAL = {
         |a room with a sofa|sunset|a wild animal|a computer""",
 }
 _PERSIAN = re.compile("[\u0600-\u06ff]")
+
+
+CENTRES = Path(__file__).with_name("centres.npz")
+
+
+def common_name(variant: Variant, precision: str, language: str) -> str:
+    """Changes with anything the vector depends on, so a stale one is never used."""
+    key = "|".join((variant.repo, variant.revision, precision, _TYPICAL[language]))
+    return f"{language}-{hashlib.sha256(key.encode()).hexdigest()[:16]}"
 
 
 class SiglipEmbedder:
@@ -131,9 +142,19 @@ class SiglipEmbedder:
             return vector
         language = "fa" if _PERSIAN.search(text) else "en"
         if language not in self._common:
-            phrases = [phrase.strip() for phrase in _TYPICAL[language].split("|")]
-            self._common[language] = self._encode(phrases).mean(0)
+            self._common[language] = self._load_common(language)
         return _unit(vector - self.centre * self._common[language])
+
+    def _load_common(self, language: str) -> np.ndarray:
+        """Computing it takes seconds, so the default model's is shipped (see eval/centres.py)."""
+        name = common_name(self.variant, self.precision["text"], language)
+        with np.load(CENTRES) as shipped:
+            if name in shipped:
+                return shipped[name]
+        return self.compute_common(language)
+
+    def compute_common(self, language: str) -> np.ndarray:
+        return self._encode([phrase.strip() for phrase in _TYPICAL[language].split("|")]).mean(0)
 
     def _encode(self, texts: Sequence[str]) -> np.ndarray:
         # The model was trained on lower-cased text; tokenizer.json does not do it by itself.
