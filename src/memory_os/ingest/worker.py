@@ -32,6 +32,9 @@ def process_pending(
            ORDER BY a.taken_at DESC""",
         (embedder.model_id,),
     ).fetchall()
+    if todo:  # outside the loop: a failed download is no fault of the images
+        embedder.download()
+        ocr.download()
     for done, row in enumerate(todo):
         on_progress(done, len(todo))
         if should_stop():

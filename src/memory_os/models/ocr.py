@@ -21,6 +21,11 @@ from memory_os.models.hub import fetch
 
 REPO, REVISION = "iw4p/ketab-ocr", "0ba393d07de65852f465f76abdf794e17837456a"  # v1.8.1
 READER = "v10"
+FILES = {
+    "reader": f"models/{READER}.onnx",
+    "finder": "book/lines.onnx",
+    "english": "book/english.onnx",
+}
 
 DETECT_LONG_SIDE = 1600  # PaddleOCR's default of 960 misses small text on a full-HD screenshot
 MAX_SIDE = 4000  # larger photos are scaled down first
@@ -39,20 +44,20 @@ class KetabOcr:
 
     @cached_property
     def _reader(self) -> KetabOCR:
-        return KetabOCR(_file(f"models/{READER}.onnx"), threads=self.threads)
+        return KetabOCR(_file(FILES["reader"]), threads=self.threads)
 
     @cached_property
     def _finder(self) -> TextLineDetector:
         settings = DBSettings(long_side=DETECT_LONG_SIDE)
-        return TextLineDetector(_file("book/lines.onnx"), settings, threads=self.threads)
+        return TextLineDetector(_file(FILES["finder"]), settings, threads=self.threads)
 
     @cached_property
     def _english(self) -> EnglishReader:
-        return EnglishReader(_file("book/english.onnx"), threads=self.threads)
+        return EnglishReader(_file(FILES["english"]), threads=self.threads)
 
     def download(self) -> None:
-        """Fetch every file now, so that later runs work offline."""
-        _ = self._reader, self._finder, self._english
+        for name in FILES.values():
+            _file(name)
 
     def read(self, image: Image.Image) -> str:
         if max(image.size) > MAX_SIDE:

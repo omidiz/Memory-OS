@@ -22,6 +22,9 @@ class FakeEmbedder:
         self.model_id = model_id
         self.embedded = 0
 
+    def download(self):
+        pass
+
     def embed_images(self, images):
         self.embedded += len(images)
         return np.stack(
@@ -42,6 +45,9 @@ class FakeOcr:
 
     def __init__(self):
         self.texts: dict[tuple[int, int], str] = {}
+
+    def download(self):
+        pass
 
     def read(self, image):
         return self.texts.get(image.size, "")

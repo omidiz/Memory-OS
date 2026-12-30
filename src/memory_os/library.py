@@ -38,7 +38,9 @@ def forget_path(conn: sqlite3.Connection, paths: Paths, path: Path) -> int:
 
     Copies of a forgotten image are forgotten too: the point is that its content is gone."""
     path = path.expanduser().resolve()
-    conn.execute("DELETE FROM folders WHERE path = ?", (str(path),))
+    for folder in folders(conn):
+        if folder.is_relative_to(path):
+            conn.execute("DELETE FROM folders WHERE path = ?", (str(folder),))
     row = conn.execute("SELECT asset_id FROM locations WHERE path = ?", (str(path),)).fetchone()
     if row:
         return forget_assets(conn, paths, [row["asset_id"]])

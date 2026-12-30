@@ -12,6 +12,10 @@ from PIL import Image
 class ImageEmbedder(Protocol):
     model_id: str  # stored with every vector; vectors of different models are never compared
 
+    def download(self) -> None:
+        """Fetch missing model files. After this everything works offline."""
+        ...
+
     def embed_images(self, images: Sequence[Image.Image]) -> np.ndarray:
         """L2-normalised float32 array of shape (n, dim)."""
         ...
@@ -23,6 +27,10 @@ class ImageEmbedder(Protocol):
 
 class OcrEngine(Protocol):
     engine_id: str
+
+    def download(self) -> None:
+        """Fetch missing model files. After this everything works offline."""
+        ...
 
     def read(self, image: Image.Image) -> str:
         """All text in the image, one line of text per line; empty when there is none."""

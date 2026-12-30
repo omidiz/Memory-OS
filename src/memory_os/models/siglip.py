@@ -66,9 +66,11 @@ class SiglipEmbedder:
     def _path(self, name: str) -> str:
         return fetch(self.variant.repo, name, self.variant.revision)
 
-    def _session(self, part: str) -> ort.InferenceSession:
+    def _file(self, part: str) -> str:
         precision = self.precision[part]
-        suffix = "" if precision == "fp32" else f"_{precision}"
+        return f"onnx/{part}_model{'' if precision == 'fp32' else f'_{precision}'}.onnx"
+
+    def _session(self, part: str) -> ort.InferenceSession:
         options = ort.SessionOptions()
         options.log_severity_level = 3
         # Idle threads sleep instead of spinning: other programs, and the OCR models, need the CPU too.
@@ -76,9 +78,7 @@ class SiglipEmbedder:
         if self.threads:
             options.intra_op_num_threads = self.threads
         return ort.InferenceSession(
-            self._path(f"onnx/{part}_model{suffix}.onnx"),
-            options,
-            providers=["CPUExecutionProvider"],
+            self._path(self._file(part)), options, providers=["CPUExecutionProvider"]
         )
 
     @cached_property
@@ -94,8 +94,8 @@ class SiglipEmbedder:
         return Tokenizer.from_file(self._path("tokenizer.json")).compile()
 
     def download(self) -> None:
-        """Fetch every file now, so that later runs work offline."""
-        _ = self._vision, self._text, self._tokenizer
+        for name in ("tokenizer.json", self._file("vision"), self._file("text")):
+            self._path(name)
 
     def _pixels(self, image: Image.Image) -> np.ndarray:
         side = self.variant.size

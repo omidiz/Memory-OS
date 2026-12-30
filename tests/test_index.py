@@ -95,10 +95,11 @@ def test_a_new_model_re_embeds_without_reading_the_text_again(engine, conn, pict
     draw(pictures / "x.png", text="متن")
     library.add_folder(conn, engine.paths, pictures)
     engine.index()
-    engine.ocr = None  # would fail if used
+    engine.ocr.texts.clear()  # reading again would lose the text
     engine.embedder = FakeEmbedder("fake-2")
     engine.index()
     assert rows(conn, "SELECT model_id FROM embeddings ORDER BY 1") == [("fake-1",), ("fake-2",)]
+    assert rows(conn, "SELECT ocr_text FROM assets") == [("متن",)]
 
 
 def test_hidden_and_excluded_paths_are_skipped(engine, conn, pictures, draw):
@@ -159,3 +160,28 @@ def test_an_index_from_a_newer_version_is_refused(engine, conn):
     assert sqlite3.connect(engine.paths.db).execute("SELECT count(*) FROM assets").fetchone() == (
         0,
     )
+
+
+def test_a_failed_download_is_not_blamed_on_the_images(engine, conn, pictures, draw, monkeypatch):
+    draw(pictures / "x.png")
+    library.add_folder(conn, engine.paths, pictures)
+
+    def offline():
+        raise ConnectionError
+
+    monkeypatch.setattr(engine.embedder, "download", offline)
+    with pytest.raises(ConnectionError):
+        engine.index()
+    assert library.counts(conn) == {"pending": 1, "done": 0, "failed": 0}
+    monkeypatch.undo()
+    engine.index()
+    assert library.counts(conn)["done"] == 1
+
+
+def test_forgetting_a_folder_includes_watched_folders_inside_it(engine, conn, pictures, draw):
+    draw(pictures / "inner" / "x.png")
+    library.add_folder(conn, engine.paths, pictures / "inner")
+    engine.index()
+    library.forget_path(conn, engine.paths, pictures)
+    engine.index()
+    assert library.folders(conn) == [] and rows(conn, "SELECT * FROM assets") == []
