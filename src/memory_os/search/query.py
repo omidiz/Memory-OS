@@ -14,13 +14,13 @@ from datetime import date
 from memory_os.query_dates import Period, extract_period
 from memory_os.text_fa import ZWNJ, fold, tokens
 
-# Words about the request, not about the picture.
+# Words about the request, not about the picture or document.
 _FRAME = {
     fold(w)
     for w in """
     اون آن این یه یک همون همان که رو را بود بودم بوده بودش هست است توش داخلش توی درباره دربارهٔ درباره‌ی راجع راجب مورد
     عکس عکسی عکسو عکسم عکس‌های عکسای تصویر تصویری تصویرو تصاویر اسکرین‌شات اسکرین‌شاتی اسکرینشات اسکرینشاتی
-    فایل فایلی ذخیره کرده کردم گرفته گرفتم دیده دیدم داشتم پیدا پیداش کن کنی بگرد دنبال نشون نشان بده لطفا لطفاً
+    فایل فایلی سند سندی ذخیره کرده کردم گرفته گرفتم دیده دیدم داشتم پیدا پیداش کن کنی بگرد دنبال نشون نشان بده لطفا لطفاً
     برام برایم من می‌خوام می‌خواهم موضوعش
     the a an that this photo picture image screenshot of i saved took saw about find show me please was where
     """.split()
@@ -33,6 +33,7 @@ _STOP = _FRAME | {
     in on at with and or to for is are
     """.split()
 }
+SNIPPET, SNIPPET_BEFORE = 240, 60  # characters
 MIN_PREFIX = 3  # shorter keywords must match a whole word
 _LINK = {"و", "از", "در", "به", "and", "from", "in", "on"}
 _WORD = re.compile(rf"[\w{ZWNJ}ًٌٍَُِّْٔ]+")
@@ -79,4 +80,18 @@ def snippet(text: str, keywords: Iterable[str]) -> list[tuple[str, bool]]:
 
     keywords = list(keywords)
     lines = [pieces(line) for line in text.splitlines()]
-    return max(lines, key=lambda line: sum(hit for _, hit in line), default=[])
+    return _shorten(max(lines, key=lambda line: sum(hit for _, hit in line), default=[]))
+
+
+def _shorten(line: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
+    """Lines of documents are whole paragraphs: start a little before the first match, and stop after a while."""
+    if line and not line[0][1] and len(line) > 1 and len(line[0][0]) > SNIPPET_BEFORE:
+        start = line[0][0].find(" ", len(line[0][0]) - SNIPPET_BEFORE)
+        line = [("…" + line[0][0][start:] if start >= 0 else line[0][0], False), *line[1:]]
+    short, left = [], SNIPPET
+    for piece, hit in line:
+        if len(piece) >= left:
+            return [*short, (piece[:left].rsplit(" ", 1)[0] + "…", hit)]
+        short.append((piece, hit))
+        left -= len(piece)
+    return short

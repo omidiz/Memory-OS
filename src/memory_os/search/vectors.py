@@ -18,10 +18,11 @@ BATCH = 4096
 class VectorIndex:
     """The vectors of one model in memory. Every search first picks up rows added since the last one.
 
-    Rows of forgotten images may linger here until the program ends, so callers say which images still count."""
+    Rows of forgotten files may linger here until the program ends, so callers say which ones still count."""
 
-    def __init__(self, model_id: str):
+    def __init__(self, model_id: str, table: str = "embeddings", owner: str = "asset_id"):
         self.model_id = model_id
+        self.table, self.owner = table, owner
         self._lock = threading.Lock()
         self._reset()
 
@@ -33,17 +34,17 @@ class VectorIndex:
     def _refresh(self, conn: sqlite3.Connection) -> tuple[np.ndarray, np.ndarray]:
         with self._lock:
             newest = conn.execute(
-                "SELECT seq FROM sqlite_sequence WHERE name = 'embeddings'"
+                "SELECT seq FROM sqlite_sequence WHERE name = ?", (self.table,)
             ).fetchone()
             if (newest[0] if newest else 0) < self._last:  # the index was deleted and made anew
                 self._reset()
             ids, parts = [self._ids], [self._matrix] if len(self._ids) else []
             rows = conn.execute(
-                "SELECT id, asset_id, vector FROM embeddings WHERE model_id = ? AND id > ? ORDER BY id",
+                f"SELECT id, {self.owner} AS owner, vector FROM {self.table} WHERE model_id = ? AND id > ? ORDER BY id",
                 (self.model_id, self._last),
             )
             while batch := rows.fetchmany(BATCH):
-                ids.append(np.array([row["asset_id"] for row in batch], np.int64))
+                ids.append(np.array([row["owner"] for row in batch], np.int64))
                 joined = np.frombuffer(b"".join(row["vector"] for row in batch), np.float32)
                 parts.append(joined.reshape(len(batch), -1))
                 self._last = batch[-1]["id"]
@@ -53,12 +54,12 @@ class VectorIndex:
 
     def nearest(
         self, conn: sqlite3.Connection, vector: np.ndarray, allowed: Collection[int], limit: int
-    ) -> list[int]:
-        """Asset ids, most similar first."""
+    ) -> dict[int, float]:
+        """Owners of the vectors with their cosine similarity, most similar first."""
         ids, matrix = self._refresh(conn)
         rows = np.flatnonzero(np.isin(ids, np.fromiter(allowed, np.int64, len(allowed))))
         if not len(rows):
-            return []
+            return {}
         scores = (matrix @ vector)[rows]
         best = np.argsort(-scores, kind="stable")[:limit]
-        return ids[rows[best]].tolist()
+        return dict(zip(ids[rows[best]].tolist(), scores[best].tolist(), strict=True))

@@ -51,7 +51,7 @@ def test_changed_and_deleted_files(engine, conn, pictures, draw):
     engine.index()
     draw(picture, "سبز", "جدید")
     engine.index()
-    assert rows(conn, "SELECT ocr_text FROM assets") == [("جدید",)]
+    assert rows(conn, "SELECT text FROM parts") == [("جدید",)]
     picture.unlink()
     engine.index()
     assert rows(conn, "SELECT * FROM assets") == []
@@ -75,7 +75,12 @@ def test_an_interrupted_run_continues(engine, conn, pictures, draw):
     scan(conn, engine.paths)
     calls = iter([False, False, True])
     process_pending(
-        conn, engine.paths, engine.embedder, engine.ocr, should_stop=lambda: next(calls)
+        conn,
+        engine.paths,
+        engine.embedder,
+        engine.ocr,
+        engine.text_embedder,
+        should_stop=lambda: next(calls),
     )
     assert library.counts(conn) == {"pending": 3, "done": 2, "failed": 0}
     engine.index()
@@ -99,7 +104,7 @@ def test_a_new_model_re_embeds_without_reading_the_text_again(engine, conn, pict
     engine.embedder = FakeEmbedder("fake-2")
     engine.index()
     assert rows(conn, "SELECT model_id FROM embeddings ORDER BY 1") == [("fake-1",), ("fake-2",)]
-    assert rows(conn, "SELECT ocr_text FROM assets") == [("متن",)]
+    assert rows(conn, "SELECT text FROM parts") == [("متن",)]
 
 
 def test_hidden_and_excluded_paths_are_skipped(engine, conn, pictures, draw):

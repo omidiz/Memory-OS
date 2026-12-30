@@ -2,11 +2,16 @@ export type Item = {
   id: number;
   name: string;
   paths: string[];
-  width: number;
-  height: number;
+  kind: "image" | "document";
+  width: number | null;
+  height: number | null;
+  pages: number | null;
+  page: number | null;
+  thumb: boolean;
+  note: string | null;
   taken_at: string;
   date_source: "exif" | "filename" | "mtime";
-  ocr_text: string;
+  text: string;
   snippet?: [text: string, match: boolean][];
   in_period?: boolean;
 };
@@ -33,8 +38,9 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export const api = {
-  search: (q: string, start: string, end: string, signal: AbortSignal) => {
+  search: (q: string, start: string, end: string, kind: string, signal: AbortSignal) => {
     const params = new URLSearchParams({ q });
+    if (kind) params.set("kind", kind);
     if (start) params.set("start", start);
     if (end) params.set("end", end);
     return call<Results>(`/api/search?${params}`, { signal });

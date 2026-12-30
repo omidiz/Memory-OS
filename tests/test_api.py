@@ -1,4 +1,6 @@
+import shutil
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,6 +9,7 @@ from memory_os.api import create_app
 
 BASE = "http://127.0.0.1:8765"
 OURS = {"origin": BASE}
+DATA = Path(__file__).parent / "data"
 
 
 @pytest.fixture
@@ -30,7 +33,14 @@ def signed_in(client, engine, pictures, draw):
 
 
 def test_nothing_without_the_token(client):
-    for path in ("/", "/?token=wrong", "/api/status", "/api/search?q=x", "/api/assets/1/file"):
+    for path in (
+        "/",
+        "/?token=wrong",
+        "/api/status",
+        "/api/search?q=x",
+        "/api/assets/1/file",
+        "/api/assets/1/pages/1",
+    ):
         assert client.get(path).status_code == 401
     client.cookies.set("memory_os_8765", "wrong")
     assert client.get("/api/status").status_code == 401
@@ -99,3 +109,29 @@ def test_forget(signed_in):
 def test_a_wrong_folder_is_explained(signed_in):
     response = signed_in.post("/api/folders", json={"path": "/does/not/exist"}, headers=OURS)
     assert (response.status_code, response.json()["detail"]) == (400, "not_a_folder")
+
+
+def test_documents(signed_in, pictures):
+    shutil.copy(DATA / "persian.pdf", pictures / "c.pdf")
+    (pictures / "d.md").write_bytes("<script>alert(1)</script> يادداشت".encode("cp1256"))
+    signed_in.post("/api/index", headers=OURS)
+    while signed_in.get("/api/status").json()["progress"]["running"]:
+        time.sleep(0.02)
+    [item, *_] = signed_in.get("/api/search", params={"q": "دوپامین"}).json()["items"]
+    assert (item["name"], item["page"], item["pages"], item["thumb"]) == ("c.pdf", 2, 2, True)
+    assert ["دوپامین", True] in item["snippet"]
+    url = f"/api/assets/{item['id']}"
+    assert signed_in.get(f"{url}/pages/2").headers["content-type"] == "image/webp"
+    assert [signed_in.get(f"{url}/pages/{n}").status_code for n in (0, 3, -1)] == [404] * 3
+    assert signed_in.get(f"{url}/file").headers["content-type"] == "application/pdf"
+
+    items = signed_in.get("/api/search", params={"kind": "document"}).json()["items"]
+    assert sorted(i["name"] for i in items) == ["c.pdf", "d.md"]
+    [note] = [i for i in items if i["name"] == "d.md"]
+    response = signed_in.get(f"/api/assets/{note['id']}/file")
+    assert (
+        response.headers["content-type"] == "text/plain; charset=utf-8"
+        and "يادداشت" in response.text
+    )
+    assert signed_in.get(f"/api/assets/{note['id']}/pages/1").status_code == 404
+    assert signed_in.get("/api/search", params={"kind": "x"}).status_code == 422

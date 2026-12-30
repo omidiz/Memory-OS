@@ -1,4 +1,4 @@
-"""The local web app. It shows private images, so other web pages and other users must not reach it:
+"""The local web app. It shows private files, so other web pages and other users must not reach it:
 
 * it listens on 127.0.0.1 only;
 * the Host header must be ours, which stops DNS rebinding;
@@ -6,6 +6,7 @@
 * requests that change something must also come from our own origin.
 """
 
+import io
 import secrets
 import sqlite3
 import subprocess
@@ -13,15 +14,16 @@ import sys
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from memory_os import library
 from memory_os.engine import Engine
+from memory_os.ingest import documents
 from memory_os.query_dates import Period
 from memory_os.search import service
 from memory_os.search.query import snippet
@@ -36,6 +38,7 @@ HEADERS = {
 MEDIA_TYPES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
     ".bmp": "image/bmp", ".gif": "image/gif", ".tif": "image/tiff", ".tiff": "image/tiff",
+    ".pdf": "application/pdf",
 }  # fmt: skip
 
 
@@ -94,10 +97,15 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
                 return Path(row["path"])
         raise HTTPException(404, "The file is no longer there")
 
-    def card(conn: sqlite3.Connection, asset_id: int) -> dict:
+    def card(conn: sqlite3.Connection, asset_id: int, part_id: int | None = None) -> dict:
+        """``part_id`` is the text to show; without it, the first of the file."""
         row = conn.execute(
-            "SELECT id, width, height, taken_at, date_source, ocr_text FROM assets WHERE id = ?",
-            (asset_id,),
+            """SELECT a.id, a.kind, a.width, a.height, a.pages, a.taken_at, a.date_source, a.error AS note,
+                      p.page, coalesce(p.text, '') AS text
+               FROM assets a LEFT JOIN parts p
+                 ON p.id = coalesce(?, (SELECT min(id) FROM parts WHERE asset_id = a.id))
+               WHERE a.id = ?""",
+            (part_id, asset_id),
         ).fetchone()
         paths = [
             r["path"]
@@ -105,7 +113,8 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
                 "SELECT path FROM locations WHERE asset_id = ? ORDER BY path", (asset_id,)
             )
         ]
-        return {**dict(row), "name": Path(paths[0]).name, "paths": paths}
+        thumb = engine.paths.thumb(sha_of(conn, asset_id)).is_file()
+        return {**dict(row), "name": Path(paths[0]).name, "paths": paths, "thumb": thumb}
 
     @app.get("/api/search")
     def search(
@@ -113,15 +122,18 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
         q: Annotated[str, Query(max_length=500)] = "",
         start: date | None = None,
         end: date | None = None,
+        kind: Literal["image", "document"] | None = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 60,
     ) -> dict:
-        only = Period(start or date.min, end or date.max) if start or end else None
+        only = service.Filter(
+            Period(start or date.min, end or date.max) if start or end else None, kind
+        )
         if not q.strip():
             return {
                 "period": None,
-                "items": [card(conn, i) for i in service.recent(conn, [only], limit)],
+                "items": [card(conn, i) for i in service.recent(conn, only, limit)],
             }
-        results = service.search(conn, engine.vectors, engine.embedder, q, only=only, limit=limit)
+        results = service.search(conn, engine, q, only=only, limit=limit)
         period = results.query.period
         return {
             "period": {"start": period.start, "end": period.end} if period else None,
@@ -129,17 +141,17 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
                 {
                     **item,
                     "in_period": hit.in_period,
-                    "snippet": snippet(item["ocr_text"], hit.matched) if hit.matched else [],
+                    "snippet": snippet(item["text"], hit.matched) if hit.part_id else [],
                 }
                 for hit in results.hits
-                if (item := card(conn, hit.asset_id))
+                if (item := card(conn, hit.asset_id, hit.part_id))
             ],
         }
 
     @app.get("/api/assets/{asset_id}/similar")
     def similar(conn: Conn, asset_id: int) -> dict:
         sha_of(conn, asset_id)
-        ids = service.similar_to(conn, engine.vectors, asset_id)
+        ids = service.similar_to(conn, engine, asset_id)
         return {"period": None, "items": [card(conn, i) for i in ids]}
 
     @app.get("/api/assets/{asset_id}/thumb")
@@ -151,10 +163,30 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
         return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/assets/{asset_id}/file")
-    def original(conn: Conn, asset_id: int) -> FileResponse:
+    def original(conn: Conn, asset_id: int) -> Response:
         path = file_of(conn, asset_id)
-        return FileResponse(
-            path, media_type=MEDIA_TYPES[path.suffix.lower()], headers={"Cache-Control": "no-store"}
+        suffix, headers = path.suffix.lower(), {"Cache-Control": "no-store"}
+        if suffix in documents.PLAIN:  # as text whatever its encoding, and never as a web page
+            return PlainTextResponse(documents.read_plain(path), headers=headers)
+        if suffix in MEDIA_TYPES:
+            return FileResponse(path, media_type=MEDIA_TYPES[suffix], headers=headers)
+        return FileResponse(path, filename=path.name, headers=headers)  # downloaded
+
+    @app.get("/api/assets/{asset_id}/pages/{number}")
+    def page(conn: Conn, asset_id: int, number: int) -> Response:
+        path = file_of(conn, asset_id)
+        if path.suffix.lower() != ".pdf":
+            raise HTTPException(404)
+        try:
+            image = documents.page_image(path, number)
+        except documents.DocumentError as error:
+            raise HTTPException(422, str(error)) from error
+        if image is None:
+            raise HTTPException(404)
+        buffer = io.BytesIO()
+        image.save(buffer, "WEBP", quality=85)
+        return Response(
+            buffer.getvalue(), media_type="image/webp", headers={"Cache-Control": "no-store"}
         )
 
     @app.post("/api/assets/{asset_id}/reveal", status_code=204)

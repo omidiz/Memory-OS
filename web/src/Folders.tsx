@@ -33,7 +33,7 @@ export function Folders({ status, onChange, onClose }: Props) {
         ✕
       </button>
       <h2>پوشه‌ها</h2>
-      <p>تصویرهای این پوشه‌ها و زیرپوشه‌هایشان روی همین کامپیوتر خوانده می‌شوند و جایی فرستاده نمی‌شوند.</p>
+      <p>تصویرها و سندهای این پوشه‌ها و زیرپوشه‌هایشان روی همین کامپیوتر خوانده می‌شوند و جایی فرستاده نمی‌شوند.</p>
       <ul>
         {status.folders.map((folder) => (
           <li key={folder}>
@@ -66,7 +66,7 @@ export function Folders({ status, onChange, onClose }: Props) {
       {error && <p className="error">{error}</p>}
       <p>
         <button onClick={() => attempt(api.index)} disabled={status.progress.running}>
-          {status.progress.running ? "در حال خواندن تصویرها" : "بررسی دوبارهٔ پوشه‌ها"}
+          {status.progress.running ? "در حال خواندن فایل‌ها" : "بررسی دوبارهٔ پوشه‌ها"}
         </button>
         {status.counts.failed > 0 && <small> {number(status.counts.failed)} فایل خوانده نشد</small>}
       </p>
