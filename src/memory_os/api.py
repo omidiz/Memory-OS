@@ -1,0 +1,206 @@
+"""The local web app. It shows private images, so other web pages and other users must not reach it:
+
+* it listens on 127.0.0.1 only;
+* the Host header must be ours, which stops DNS rebinding;
+* everything needs a session cookie, given only to who opens the link printed by `memory-os serve`;
+* requests that change something must also come from our own origin.
+"""
+
+import secrets
+import sqlite3
+import subprocess
+import sys
+from collections.abc import Iterator
+from datetime import date
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from memory_os import library
+from memory_os.engine import Engine
+from memory_os.query_dates import Period
+from memory_os.search import service
+
+STATIC = Path(__file__).parent / "static"
+HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+MEDIA_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+    ".bmp": "image/bmp", ".gif": "image/gif", ".tif": "image/tiff", ".tiff": "image/tiff",
+}  # fmt: skip
+
+
+class FolderIn(BaseModel):
+    path: str
+
+
+def create_app(engine: Engine, token: str, port: int) -> FastAPI:
+    app = FastAPI(title="Memory OS", docs_url=None, redoc_url=None, openapi_url=None)
+    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    origins = {f"http://{host}" for host in hosts}
+    cookie = f"memory_os_{port}"  # cookies are shared between ports
+
+    def valid(value: str | None) -> bool:
+        return value is not None and secrets.compare_digest(value.encode(), token.encode())
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.headers.get("host") not in hosts:
+            return PlainTextResponse("Unknown host", 421)
+        if request.url.path == "/" and valid(request.query_params.get("token")):
+            response = RedirectResponse(
+                "/", 303
+            )  # takes the token out of the address bar and history
+            response.set_cookie(cookie, token, httponly=True, samesite="strict")
+            return response
+        if not valid(request.cookies.get(cookie)):
+            return PlainTextResponse("Open the link printed by `memory-os serve`.", 401)
+        if request.method not in ("GET", "HEAD") and request.headers.get("origin") not in origins:
+            return PlainTextResponse("Wrong origin", 403)
+        response = await call_next(request)
+        response.headers.update(HEADERS)
+        return response
+
+    def connection() -> Iterator[sqlite3.Connection]:
+        conn = engine.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    Conn = Annotated[sqlite3.Connection, Depends(connection)]
+
+    def sha_of(conn: sqlite3.Connection, asset_id: int) -> str:
+        row = conn.execute("SELECT sha256 FROM assets WHERE id = ?", (asset_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404)
+        return row["sha256"]
+
+    def file_of(conn: sqlite3.Connection, asset_id: int) -> Path:
+        """Only files in the index can be opened: the caller names an id, never a path."""
+        for row in conn.execute(
+            "SELECT path FROM locations WHERE asset_id = ?", (asset_id,)
+        ).fetchall():
+            if Path(row["path"]).is_file():
+                return Path(row["path"])
+        raise HTTPException(404, "The file is no longer there")
+
+    def card(conn: sqlite3.Connection, asset_id: int) -> dict:
+        row = conn.execute(
+            "SELECT id, width, height, taken_at, date_source, ocr_text FROM assets WHERE id = ?",
+            (asset_id,),
+        ).fetchone()
+        paths = [
+            r["path"]
+            for r in conn.execute(
+                "SELECT path FROM locations WHERE asset_id = ? ORDER BY path", (asset_id,)
+            )
+        ]
+        return {**dict(row), "name": Path(paths[0]).name, "paths": paths}
+
+    @app.get("/api/search")
+    def search(
+        conn: Conn,
+        q: Annotated[str, Query(max_length=500)] = "",
+        start: date | None = None,
+        end: date | None = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 60,
+    ) -> dict:
+        only = Period(start or date.min, end or date.max) if start or end else None
+        if not q.strip():
+            rows = conn.execute(
+                "SELECT id FROM assets WHERE status = 'done' AND taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC LIMIT ?",
+                (*service.bounds(only), limit),
+            ).fetchall()
+            return {"period": None, "items": [card(conn, r["id"]) for r in rows]}
+        results = service.search(conn, engine.embedder, q, only=only, limit=limit)
+        period = results.query.period
+        return {
+            "period": {"start": period.start, "end": period.end} if period else None,
+            "items": [
+                {
+                    **card(conn, hit.asset_id),
+                    "by_text": hit.by_text,
+                    "by_image": hit.by_image,
+                    "in_period": hit.in_period,
+                    "matched": hit.matched,
+                }
+                for hit in results.hits
+            ],
+        }
+
+    @app.get("/api/assets/{asset_id}/similar")
+    def similar(conn: Conn, asset_id: int) -> dict:
+        sha_of(conn, asset_id)
+        ids = service.similar_to(conn, engine.embedder.model_id, asset_id)
+        return {"period": None, "items": [card(conn, i) for i in ids]}
+
+    @app.get("/api/assets/{asset_id}/thumb")
+    def thumb(conn: Conn, asset_id: int) -> FileResponse:
+        path = engine.paths.thumb(sha_of(conn, asset_id))
+        if not path.is_file():
+            raise HTTPException(404)
+        # Not cached on disk by the browser: `forget` could not reach a copy there.
+        return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/assets/{asset_id}/file")
+    def original(conn: Conn, asset_id: int) -> FileResponse:
+        path = file_of(conn, asset_id)
+        return FileResponse(
+            path, media_type=MEDIA_TYPES[path.suffix.lower()], headers={"Cache-Control": "no-store"}
+        )
+
+    @app.post("/api/assets/{asset_id}/reveal", status_code=204)
+    def reveal(conn: Conn, asset_id: int) -> None:
+        path = file_of(conn, asset_id)
+        if sys.platform == "win32":
+            command = f'explorer /select,"{path}"'  # explorer parses its own command line; " cannot be in a name
+        elif sys.platform == "darwin":
+            command = ["open", "-R", str(path)]
+        else:
+            command = ["xdg-open", str(path.parent)]
+        try:
+            subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as error:
+            raise HTTPException(501, "No file manager found") from error
+
+    @app.delete("/api/assets/{asset_id}", status_code=204)
+    def forget(conn: Conn, asset_id: int) -> None:
+        sha_of(conn, asset_id)
+        library.forget_assets(conn, engine.paths, [asset_id])
+
+    @app.get("/api/status")
+    def status(conn: Conn) -> dict:
+        return {
+            "folders": [str(f) for f in library.folders(conn)],
+            "counts": library.counts(conn),
+            "progress": vars(engine.progress),
+        }
+
+    @app.post("/api/folders", status_code=204)
+    def add_folder(conn: Conn, folder: FolderIn) -> None:
+        try:
+            library.add_folder(conn, engine.paths, Path(folder.path))
+        except ValueError as error:
+            raise HTTPException(400, str(error)) from error
+        engine.index_in_background()
+
+    @app.delete("/api/folders", status_code=204)
+    def remove_folder(conn: Conn, folder: FolderIn) -> None:
+        library.forget_path(conn, engine.paths, Path(folder.path))
+
+    @app.post("/api/index", status_code=202)
+    def index() -> None:
+        engine.index_in_background()
+
+    if STATIC.is_dir():
+        app.mount("/", StaticFiles(directory=STATIC, html=True))
+    return app

@@ -1,0 +1,53 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "memory-os"
+version = "0.1.0"
+description = "Local, private, Persian-first search over your images and screenshots"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Hossein Omidi" }]
+dependencies = [
+  "fastapi>=0.115",
+  "huggingface-hub>=0.26",
+  "jdatetime>=5",
+  "ketab-ocr>=1.8.1,<2",
+  "numpy>=1.26",
+  "onnxruntime>=1.20",
+  "pillow>=10.4",
+  "platformdirs>=4",
+  "sqlite-vec>=0.1.6",
+  "tokenizers>=1.0.1,<2",
+  "typer>=0.12",
+  "uvicorn>=0.30",
+]
+
+[project.scripts]
+memory-os = "memory_os.cli:app"
+
+[dependency-groups]
+dev = ["httpx>=0.27", "pytest>=8", "ruff>=0.8"]
+eval = ["playwright>=1.48", "psutil>=6"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/memory_os"]
+# The built web UI is git-ignored but must ship in the wheel.
+artifacts = ["src/memory_os/static/**"]
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["src/memory_os/static/**"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "eval", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["E501", "SIM905"]
