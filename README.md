@@ -45,7 +45,7 @@ memory-os add ~/Pictures
 memory-os serve
 ```
 
-The first start downloads the models, about 0.5 GB. After that no network is needed. Indexing takes roughly a second
+The first start downloads the models, about 0.5 GB. After that no network is needed. Indexing takes one to two seconds
 per image, runs in the background, and continues where it stopped.
 
 | Command | |
@@ -85,7 +85,15 @@ An index of your screenshots holds passwords, bank cards and private chats, so:
 
 ## How well does it work?
 
-BENCH_EN
+| Task | Result |
+|---|---|
+| Find one photo among 3,600 from an everyday Persian request | in the first 10 results 83% of the time, first 51% |
+| The same request without Memory OS's query parsing | 53% and 22% |
+| Find a screenshot from a request (16 requests, 170 images) | in the first 5 every time, first 75% |
+| Words read correctly in Persian and English test screenshots | 99.5% (Tesseract: 75.5%) |
+| Time per search | about 0.2 s on 2 CPU threads |
+
+The screenshots are synthetic and clean. Real libraries have not been measured yet.
 
 Method, more numbers and limits: [docs/benchmarks.md](docs/benchmarks.md).
 
