@@ -1,0 +1,101 @@
+"""One place that ties the index, the models and background indexing together, for the CLI and the web app."""
+
+from __future__ import annotations
+
+import contextlib
+import sqlite3
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from memory_os import db
+from memory_os.config import Paths, worker_threads
+from memory_os.ingest.scanner import ScanReport, scan
+from memory_os.ingest.worker import process_pending
+from memory_os.models.base import ImageEmbedder, OcrEngine
+from memory_os.search.vectors import VectorIndex
+
+
+def default_models() -> tuple[ImageEmbedder, OcrEngine]:
+    from memory_os.models.ocr import KetabOcr  # imported late: `memory-os --help` should be instant
+    from memory_os.models.siglip import SiglipEmbedder
+
+    threads = worker_threads()
+    return SiglipEmbedder(threads=threads), KetabOcr(threads=threads)
+
+
+@dataclass
+class Progress:
+    running: bool = False
+    done: int = 0
+    total: int = 0
+    error: str | None = None
+
+
+class Engine:
+    def __init__(self, paths: Paths, embedder: ImageEmbedder, ocr: OcrEngine):
+        paths.create()
+        self.paths = paths
+        self.embedder = embedder
+        self.ocr = ocr
+        self.vectors = VectorIndex(embedder.model_id)
+        self.progress = Progress()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._again = False
+        self._thread: threading.Thread | None = None
+
+    def connect(self) -> sqlite3.Connection:
+        return db.connect(self.paths.db)
+
+    def index(
+        self, on_progress: Callable[[int, int], None] = lambda done, total: None
+    ) -> ScanReport:
+        conn = self.connect()
+        try:
+            report = scan(conn, self.paths)
+            process_pending(
+                conn, self.paths, self.embedder, self.ocr, on_progress, self._stop.is_set
+            )
+            return report
+        finally:
+            conn.close()
+
+    def warm_up(self) -> None:
+        """Load the text model in the background, or the first search would wait seconds for it."""
+
+        def load() -> None:
+            with contextlib.suppress(Exception):  # the first search will report the problem
+                self.embedder.embed_text("تصویر")
+
+        threading.Thread(target=load, name="warm-up", daemon=True).start()
+
+    def index_in_background(self) -> None:
+        """Start indexing, or make the current run look again when it is finished."""
+        with self._lock:
+            if self.progress.running:
+                self._again = True
+                return
+            self.progress = Progress(running=True)
+            self._thread = threading.Thread(target=self._run, name="indexer", daemon=True)
+            self._thread.start()
+
+    def _run(self) -> None:
+        def report(done: int, total: int) -> None:
+            self.progress.done, self.progress.total = done, total
+
+        while True:
+            try:
+                self.index(report)
+            except Exception as error:  # shown in the web app; the next run starts afresh
+                self.progress.error = f"{type(error).__name__}: {error}"
+            with self._lock:
+                if not self._again or self._stop.is_set():
+                    self.progress.running = False
+                    return
+                self._again = False
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=30)
