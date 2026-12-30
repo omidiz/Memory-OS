@@ -11,6 +11,7 @@ import numpy as np
 import psutil
 from PIL import Image
 
+from memory_os.models.e5 import E5Embedder
 from memory_os.models.ocr import KetabOcr
 from memory_os.models.siglip import SiglipEmbedder
 from retrieval import DATA
@@ -67,7 +68,20 @@ def steps(n: int) -> dict:
         matrix = np.random.default_rng(0).standard_normal((100_000, 768), np.float32)
         return timed(lambda: None, lambda _, q: np.argsort(-(matrix @ q))[:200], list(matrix[:20]))
 
+    def text(precision):
+        passage = (
+            "پیام عصبی در محل سیناپس از یک نورون به نورون دیگر منتقل می‌شود. " * 10
+        )  # one part of a document
+        return lambda: timed(
+            lambda: E5Embedder(precision=precision, threads=n),
+            lambda m, x: m.embed_passages([x]),
+            [passage] * 20,
+        )
+
     return {
+        "text vector, q4f16": text("q4f16"),
+        "text vector, int8": text("int8"),
+        "text vector, fp32": text("fp32"),
         "image vector, q4": image("q4"),
         "image vector, fp32": image("fp32"),
         "query vector, q4f16": query("q4f16"),
