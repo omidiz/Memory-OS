@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { api, type Item } from "./api";
+import { useEffect, useState } from "react";
+import { api, CATEGORIES, type Item } from "./api";
 import { formatDate, number } from "./dates";
 import { Dialog } from "./Dialog";
 
@@ -15,6 +15,16 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
       () => setMessage(success),
       (e: Error) => setMessage(`انجام نشد: ${e.message}`),
     );
+
+  const [categories, setCategories] = useState<string[]>([]);
+  useEffect(() => {
+    api.categories(item.id).then(setCategories, (e: Error) => setMessage(`انجام نشد: ${e.message}`));
+  }, [item.id]);
+  const toggle = async (name: string) => {
+    const member = !categories.includes(name);
+    await api.correct(item.id, name, member);
+    setCategories(member ? [...categories, name] : categories.filter((c) => c !== name));
+  };
 
   const isDocument = item.kind === "document";
   const file = `/api/assets/${item.id}/file${item.page ? `#page=${item.page}` : ""}`;
@@ -65,6 +75,16 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
             <Lines text={item.text} />
           </section>
         )}
+        <section>
+          <h3>دسته</h3>
+          <div className="categories">
+            {Object.entries(CATEGORIES).map(([name, label]) => (
+              <button key={name} aria-pressed={categories.includes(name)} onClick={() => attempt(toggle(name))}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
         <section>
           <h3>{item.paths.length > 1 ? `${item.paths.length.toLocaleString("fa-IR")} نسخهٔ یکسان` : "محل فایل"}</h3>
           <ul className="paths" dir="ltr">

@@ -52,6 +52,10 @@ class VectorIndex:
                 self._ids, self._matrix = np.concatenate(ids), np.concatenate(parts)
             return self._ids, self._matrix
 
+    def everything(self, conn: sqlite3.Connection) -> tuple[np.ndarray, np.ndarray]:
+        """Owners and their vectors, forgotten ones included."""
+        return self._refresh(conn)
+
     def nearest(
         self, conn: sqlite3.Connection, vector: np.ndarray, allowed: Collection[int], limit: int
     ) -> dict[int, float]:

@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import TYPE_CHECKING
 
+import jdatetime
 import numpy as np
 
-from memory_os.query_dates import Period
+from memory_os.query_dates import Period, jalali_months
 from memory_os.search.fusion import by_rank
 from memory_os.search.query import MIN_PREFIX, Query, matches, parse
 
@@ -46,12 +48,17 @@ class Filter:
 
     period: Period | None = None
     kind: str | None = None  # "image" or "document"
+    assets: frozenset[int] | None = None
 
-    SQL = "a.taken_at >= ? AND a.taken_at < ? AND a.kind LIKE ?"
+    SQL = (
+        "a.taken_at >= ? AND a.taken_at < ? AND a.kind LIKE ?"
+        " AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?)))"
+    )
 
     @property
-    def values(self) -> tuple[str, str, str]:
-        return (*bounds(self.period), self.kind or "%")
+    def values(self) -> tuple[str | None, ...]:
+        assets = None if self.assets is None else json.dumps(sorted(self.assets))
+        return (*bounds(self.period), self.kind or "%", assets, assets or "[]")
 
 
 @dataclass(frozen=True)
@@ -83,7 +90,7 @@ def search(
     if not query.description:  # only a time: everything from then, newest first
         ids = recent(conn, only, limit, query.period)
         if query.kind:
-            first = recent(conn, Filter(only.period, only.kind or query.kind), limit, query.period)
+            first = recent(conn, replace(only, kind=only.kind or query.kind), limit, query.period)
             ids = list(dict.fromkeys([*first, *ids]))[:limit]
         return Results(query, [Hit(i, 0.0, True) for i in ids])
 
@@ -215,12 +222,36 @@ def parts_in(conn: sqlite3.Connection, only: Filter) -> dict[int, int]:
 
 
 def recent(
-    conn: sqlite3.Connection, only: Filter, limit: int, period: Period | None = None
+    conn: sqlite3.Connection,
+    only: Filter,
+    limit: int,
+    period: Period | None = None,
+    offset: int = 0,
 ) -> list[int]:
     """Newest first."""
     rows = conn.execute(
         f"""SELECT a.id FROM assets a WHERE {Filter.SQL} AND a.taken_at >= ? AND a.taken_at < ? AND a.status = 'done'
-            ORDER BY a.taken_at DESC LIMIT ?""",
-        (*only.values, *bounds(period), limit),
+            ORDER BY a.taken_at DESC, a.id DESC LIMIT ? OFFSET ?""",
+        (*only.values, *bounds(period), limit, offset),
     )
     return [row["id"] for row in rows]
+
+
+def timeline(conn: sqlite3.Connection, only: Filter) -> list[dict]:
+    """Months of the Persian calendar that have files, newest first."""
+    months: dict[tuple[int, int], int] = {}
+    rows = conn.execute(
+        f"""SELECT substr(a.taken_at, 1, 10) AS day, count(*) AS n FROM assets a
+            WHERE {Filter.SQL} AND a.status = 'done' GROUP BY day""",
+        only.values,
+    )
+    for row in rows:
+        day = jdatetime.date.fromgregorian(date=date.fromisoformat(row["day"]))
+        months[day.year, day.month] = months.get((day.year, day.month), 0) + row["n"]
+    result = []
+    for (year, month), count in sorted(months.items(), reverse=True):
+        period = jalali_months(year, month, month)
+        result.append(
+            {"year": year, "month": month, "start": period.start, "end": period.end, "count": count}
+        )
+    return result

@@ -13,6 +13,7 @@ import subprocess
 import sys
 from collections.abc import Iterator
 from datetime import date
+from enum import Enum
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -25,7 +26,7 @@ from memory_os import library
 from memory_os.engine import Engine
 from memory_os.ingest import documents
 from memory_os.query_dates import Period
-from memory_os.search import service
+from memory_os.search import categories, duplicates, service
 from memory_os.search.query import snippet
 
 STATIC = Path(__file__).parent / "static"
@@ -40,6 +41,9 @@ MEDIA_TYPES = {
     ".bmp": "image/bmp", ".gif": "image/gif", ".tif": "image/tiff", ".tiff": "image/tiff",
     ".pdf": "application/pdf",
 }  # fmt: skip
+
+
+Category = Enum("Category", {name: name for name in categories.CATEGORIES}, type=str)
 
 
 class FolderIn(BaseModel):
@@ -97,6 +101,21 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
                 return Path(row["path"])
         raise HTTPException(404, "The file is no longer there")
 
+    def chosen(
+        conn: Conn,
+        start: date | None = None,
+        end: date | None = None,
+        kind: Literal["image", "document"] | None = None,
+        category: Category | None = None,
+    ) -> service.Filter:
+        period = Period(start or date.min, end or date.max) if start or end else None
+        members = (
+            engine.categories.members(conn, engine.looks)[category.value] if category else None
+        )
+        return service.Filter(period, kind, None if members is None else frozenset(members))
+
+    Chosen = Annotated[service.Filter, Depends(chosen)]
+
     def card(conn: sqlite3.Connection, asset_id: int, part_id: int | None = None) -> dict:
         """``part_id`` is the text to show; without it, the first of the file."""
         row = conn.execute(
@@ -119,22 +138,18 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
     @app.get("/api/search")
     def search(
         conn: Conn,
+        only: Chosen,
         q: Annotated[str, Query(max_length=500)] = "",
-        start: date | None = None,
-        end: date | None = None,
-        kind: Literal["image", "document"] | None = None,
         limit: Annotated[int, Query(ge=1, le=200)] = 60,
+        offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     ) -> dict:
-        only = service.Filter(
-            Period(start or date.min, end or date.max) if start or end else None, kind
-        )
         if not q.strip():
             return {
                 "period": None,
                 "kind": None,
-                "items": [card(conn, i) for i in service.recent(conn, only, limit)],
+                "items": [card(conn, i) for i in service.recent(conn, only, limit, offset=offset)],
             }
-        results = service.search(conn, engine, q, only=only, limit=limit)
+        results = service.search(conn, engine, q, only=only, limit=offset + limit)
         period = results.query.period
         return {
             "period": {"start": period.start, "end": period.end} if period else None,
@@ -145,10 +160,35 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
                     "in_period": hit.in_period,
                     "snippet": snippet(item["text"], hit.matched) if hit.part_id else [],
                 }
-                for hit in results.hits
+                for hit in results.hits[offset:]
                 if (item := card(conn, hit.asset_id, hit.part_id))
             ],
         }
+
+    @app.get("/api/timeline")
+    def timeline(conn: Conn, only: Chosen) -> list[dict]:
+        return service.timeline(conn, only)
+
+    @app.get("/api/duplicates")
+    def duplicate_groups(conn: Conn) -> list[list[dict]]:
+        """Only shows them: nothing here deletes a file."""
+        groups = duplicates.groups(conn, engine.looks)[:200]
+        size = "SELECT max(size) FROM locations WHERE asset_id = ?"
+        return [
+            [{**card(conn, i), "size": conn.execute(size, (i,)).fetchone()[0]} for i in g]
+            for g in groups
+        ]
+
+    @app.get("/api/assets/{asset_id}/categories")
+    def categories_of(conn: Conn, asset_id: int) -> list[str]:
+        sha_of(conn, asset_id)
+        members = engine.categories.members(conn, engine.looks)
+        return [name for name, assets in members.items() if asset_id in assets]
+
+    @app.put("/api/assets/{asset_id}/categories/{category}", status_code=204)
+    def correct(conn: Conn, asset_id: int, category: Category, member: bool) -> None:
+        sha_of(conn, asset_id)
+        categories.correct(conn, asset_id, category.value, member)
 
     @app.get("/api/assets/{asset_id}/similar")
     def similar(conn: Conn, asset_id: int) -> dict:

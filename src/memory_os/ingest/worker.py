@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -12,6 +13,7 @@ from memory_os.config import Paths
 from memory_os.db import transaction
 from memory_os.ingest import chunks, documents
 from memory_os.models.base import ImageEmbedder, OcrEngine, TextEmbedder
+from memory_os.search.duplicates import fingerprint
 from memory_os.text_fa import tokens
 
 THUMB_SIDE = 480
@@ -35,6 +37,7 @@ def process_pending(
            ORDER BY a.taken_at DESC""",
         (embedder.model_id,),
     ).fetchall()
+    _add_fingerprints(conn, paths)
     older = _parts_without_vector(conn, text_embedder)
     total = len(todo) + len(older)
     if total:  # outside the loop: a failed download is no fault of the files
@@ -81,6 +84,18 @@ def process_pending(
     return total
 
 
+def _add_fingerprints(conn: sqlite3.Connection, paths: Paths) -> None:
+    """For images indexed before there were fingerprints. The thumbnail is as good as the picture."""
+    rows = conn.execute(
+        "SELECT id, sha256 FROM assets WHERE kind = 'image' AND status = 'done' AND fingerprint IS NULL"
+    ).fetchall()
+    for row in rows:
+        with contextlib.suppress(OSError), Image.open(paths.thumb(row["sha256"])) as image:
+            conn.execute(
+                "UPDATE assets SET fingerprint = ? WHERE id = ?", (fingerprint(image), row["id"])
+            )
+
+
 def _fail(conn: sqlite3.Connection, asset_id: int, reason: str) -> None:
     conn.execute("UPDATE assets SET status = 'failed', error = ? WHERE id = ?", (reason, asset_id))
 
@@ -115,7 +130,7 @@ def _process_image(
     image = _open_image(conn, row["id"])
     vector = embedder.embed_images([image])[0]
     text = ocr.read(image).strip()
-    facts = {"width": image.width, "height": image.height}
+    facts = {"width": image.width, "height": image.height, "fingerprint": fingerprint(image)}
     _store(
         conn,
         paths,

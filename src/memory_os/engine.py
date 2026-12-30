@@ -14,6 +14,7 @@ from memory_os.ingest.scanner import ScanReport, scan
 from memory_os.ingest.watcher import Watcher
 from memory_os.ingest.worker import process_pending
 from memory_os.models.base import ImageEmbedder, OcrEngine, TextEmbedder
+from memory_os.search.categories import Categories
 from memory_os.search.vectors import VectorIndex
 
 
@@ -45,6 +46,7 @@ class Engine:
         self.text_embedder = text_embedder
         self.looks = VectorIndex(embedder.model_id)
         self.meanings = VectorIndex(text_embedder.model_id, "part_vectors", "part_id")
+        self.categories = Categories(embedder)
         self.progress = Progress()
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -83,6 +85,7 @@ class Engine:
             with contextlib.suppress(Exception):  # the first search will report the problem
                 self.embedder.embed_text("تصویر")
                 self.text_embedder.embed_query("متن")
+                self.categories.load()
 
         threading.Thread(target=load, name="warm-up", daemon=True).start()
 

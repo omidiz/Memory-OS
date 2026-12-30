@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # assets: one row per distinct file content; locations: every path that content was seen at. A moved file is
 # therefore never processed twice, and exact duplicates are simply assets with several locations.
@@ -33,6 +33,14 @@ CREATE TRIGGER parts_delete AFTER DELETE ON parts BEGIN
   DELETE FROM part_text WHERE rowid = old.id;
 END;
 """
+CORRECTIONS = """
+CREATE TABLE corrections (       -- what a person said about the category of a file
+  asset_id INTEGER NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
+  category TEXT NOT NULL,
+  member INTEGER NOT NULL,       -- 1: belongs to it, 0: does not
+  PRIMARY KEY (asset_id, category)
+);
+"""
 SCHEMA = (
     """
 CREATE TABLE folders (path TEXT PRIMARY KEY);
@@ -46,6 +54,7 @@ CREATE TABLE assets (
   width INTEGER,
   height INTEGER,
   pages INTEGER,
+  fingerprint INTEGER,           -- see search/duplicates.py
   taken_at TEXT NOT NULL,        -- local time, ISO 8601, no zone
   date_source TEXT NOT NULL CHECK (date_source IN ('exif', 'filename', 'mtime'))
 );
@@ -67,6 +76,7 @@ CREATE TABLE embeddings (        -- what images look like
 );
 """
     + PARTS
+    + CORRECTIONS
 )
 MIGRATIONS = {
     1: """
@@ -82,6 +92,7 @@ DROP TRIGGER assets_delete;
 DROP TABLE asset_text;
 ALTER TABLE assets DROP COLUMN ocr_text;
 """,
+    2: "ALTER TABLE assets ADD COLUMN fingerprint INTEGER;" + CORRECTIONS,
 }
 
 

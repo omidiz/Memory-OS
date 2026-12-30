@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, type Item, type Results, type Status } from "./api";
-import { formatDate, number, ranges } from "./dates";
+import { api, CATEGORIES, type Item, type Month, type Results, type Status } from "./api";
+import { formatDate, MONTHS, number, plainNumber, type Range, ranges } from "./dates";
 import { Detail } from "./Detail";
+import { Duplicates } from "./Duplicates";
 import { Folders } from "./Folders";
+import { Timeline } from "./Timeline";
 
 const TYPING_PAUSE = 350;
+const PAGE_SIZE = 60; // of the server
 const KIND_NAMES = { "": "فایل‌ها", image: "تصویرها", document: "سندها" };
 const KINDS = [
   ["", "همه چیز"],
@@ -14,7 +17,12 @@ const KINDS = [
 
 export function App() {
   const [text, setText] = useState("");
-  const [range, setRange] = useState(0);
+  const periods = useMemo(() => ranges(), []);
+  const [period, setPeriod] = useState<Range>(periods[0]);
+  const [category, setCategory] = useState("");
+  const [months, setMonths] = useState<Month[]>([]);
+  const [more, setMore] = useState(false);
+  const [showDuplicates, setShowDuplicates] = useState(false);
   const [kind, setKind] = useState("");
   const [like, setLike] = useState<Item | null>(null);
   const [results, setResults] = useState<Results | null>(null);
@@ -24,7 +32,6 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [showFolders, setShowFolders] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
-  const periods = useMemo(() => ranges(), []);
   const done = status?.counts.done ?? 0;
 
   const refresh = useCallback(() => api.status().then(setStatus, (e: Error) => setError(e.message)), []);
@@ -35,17 +42,26 @@ export function App() {
     return () => clearInterval(timer);
   }, [refresh, running]);
 
+  const filters = useMemo(
+    () => ({ start: period.start, end: period.end, kind, category }),
+    [period, kind, category],
+  );
+  const browsing = !text.trim() && !like;
+  useEffect(() => {
+    if (browsing) api.timeline({ kind, category }).then(setMonths, (e: Error) => setError(e.message));
+  }, [browsing, kind, category, done]);
+
   // New files appear by themselves in the recent list, but never reshuffle the results of a search.
-  const recentVersion = text.trim() || like ? 0 : done;
+  const recentVersion = browsing ? done : 0;
   useEffect(() => {
     const abort = new AbortController();
-    const { start, end } = periods[range];
     setBusy(true);
     const timer = setTimeout(
       () =>
-        (like ? api.similar(like.id, abort.signal) : api.search(text, start, end, kind, abort.signal)).then(
+        (like ? api.similar(like.id, abort.signal) : api.search(text, filters, 0, abort.signal)).then(
           (found) => {
             setResults(found);
+            setMore(!like && found.items.length === PAGE_SIZE);
             setError("");
             setBusy(false);
           },
@@ -61,7 +77,18 @@ export function App() {
       clearTimeout(timer);
       abort.abort();
     };
-  }, [text, range, kind, like, periods, recentVersion]);
+  }, [text, filters, like, recentVersion]);
+
+  const loadMore = async () => {
+    setMore(false);
+    try {
+      const next = await api.search(text, filters, items.length);
+      setResults((r) => r && { ...r, items: [...r.items, ...next.items.filter((n) => !r.items.some((i) => i.id === n.id))] });
+      setMore(next.items.length === PAGE_SIZE);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
 
   const forget = async (item: Item) => {
     await api.forget(item.id);
@@ -112,11 +139,14 @@ export function App() {
           </div>
         </div>
         <div className="tools">
-          <select aria-label="بازهٔ زمانی" value={range} disabled={!!like} onChange={(e) => setRange(+e.target.value)}>
-            {periods.map((p, i) => (
-              <option key={p.label} value={i}>
-                {p.label}
-              </option>
+          <select
+            aria-label="بازهٔ زمانی"
+            value={period.label}
+            disabled={!!like}
+            onChange={(e) => setPeriod(periods.find((p) => p.label === e.target.value)!)}
+          >
+            {(periods.includes(period) ? periods : [...periods, period]).map((p) => (
+              <option key={p.label}>{p.label}</option>
             ))}
           </select>
           <select aria-label="نوع فایل" value={kind} disabled={!!like} onChange={(e) => setKind(e.target.value)}>
@@ -126,12 +156,30 @@ export function App() {
               </option>
             ))}
           </select>
+          <select aria-label="دسته" value={category} disabled={!!like} onChange={(e) => setCategory(e.target.value)}>
+            <option value="">همهٔ دسته‌ها</option>
+            {Object.entries(CATEGORIES).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <button onClick={() => setShowDuplicates(true)}>تکراری‌ها</button>
           <button onClick={() => setShowFolders(true)}>پوشه‌ها</button>
           {status && <Indexing status={status} />}
         </div>
       </header>
 
       <main aria-busy={busy}>
+        {browsing && months.length > 0 && (
+          <Timeline
+            months={months}
+            selected={period.start}
+            onSelect={(m) =>
+              setPeriod(m ? { label: `${MONTHS[m.month - 1]} ${plainNumber(m.year)}`, start: m.start, end: m.end } : periods[0])
+            }
+          />
+        )}
         {error && <p className="notice error">جست‌وجو انجام نشد: {error}</p>}
         {firstRun ? (
           <div className="notice">
@@ -145,7 +193,7 @@ export function App() {
             <p className="notice">
               {done === 0
                 ? "فایل‌ها در حال خوانده شدن‌اند. هر کدام که آماده شود همین‌جا پیدا می‌شود."
-                : "با این بازهٔ زمانی و نوع فایل چیزی نیست. یکی از آن‌ها را بازتر کن."}
+                : "با این بازهٔ زمانی، نوع فایل و دسته چیزی نیست. یکی از آن‌ها را بازتر کن."}
             </p>
           )
         )}
@@ -154,6 +202,11 @@ export function App() {
             <Tile key={item.id} item={item} onOpen={() => setOpen(item)} />
           ))}
         </ul>
+        {more && !busy && (
+          <button className="more" onClick={loadMore}>
+            نمایش بیشتر
+          </button>
+        )}
       </main>
 
       {open && (
@@ -168,6 +221,7 @@ export function App() {
           }}
         />
       )}
+      {showDuplicates && <Duplicates onClose={() => setShowDuplicates(false)} />}
       {showFolders && status && <Folders status={status} onChange={refresh} onClose={() => setShowFolders(false)} />}
     </>
   );

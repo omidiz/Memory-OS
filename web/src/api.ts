@@ -20,6 +20,16 @@ export type Results = {
   kind: "image" | "document" | null;
   items: Item[];
 };
+export type Copy = Item & { size: number };
+export type Month = { year: number; month: number; start: string; end: string; count: number };
+export type Filters = { start: string; end: string; kind: string; category: string };
+export const CATEGORIES: Record<string, string> = {
+  people: "آدم‌ها",
+  nature: "طبیعت",
+  food: "غذا",
+  chat: "چت",
+  receipt: "رسید",
+};
 export type Status = {
   folders: string[];
   counts: { pending: number; done: number; failed: number };
@@ -41,14 +51,17 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+const query = (values: Record<string, string>) =>
+  new URLSearchParams(Object.entries(values).filter(([, value]) => value));
+
 export const api = {
-  search: (q: string, start: string, end: string, kind: string, signal: AbortSignal) => {
-    const params = new URLSearchParams({ q });
-    if (kind) params.set("kind", kind);
-    if (start) params.set("start", start);
-    if (end) params.set("end", end);
-    return call<Results>(`/api/search?${params}`, { signal });
-  },
+  search: (q: string, filters: Filters, offset: number, signal?: AbortSignal) =>
+    call<Results>(`/api/search?${query({ q, ...filters, offset: String(offset) })}`, { signal }),
+  timeline: (filters: Partial<Filters>) => call<Month[]>(`/api/timeline?${query(filters)}`),
+  duplicates: () => call<Copy[][]>("/api/duplicates"),
+  categories: (id: number) => call<string[]>(`/api/assets/${id}/categories`),
+  correct: (id: number, category: string, member: boolean) =>
+    call<void>(`/api/assets/${id}/categories/${category}?member=${member}`, { method: "PUT" }),
   similar: (id: number, signal: AbortSignal) => call<Results>(`/api/assets/${id}/similar`, { signal }),
   status: () => call<Status>("/api/status"),
   reveal: (id: number) => call<void>(`/api/assets/${id}/reveal`, { method: "POST" }),

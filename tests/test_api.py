@@ -135,3 +135,37 @@ def test_documents(signed_in, pictures):
     )
     assert signed_in.get(f"/api/assets/{note['id']}/pages/1").status_code == 404
     assert signed_in.get("/api/search", params={"kind": "x"}).status_code == 422
+
+
+def test_timeline_duplicates_and_categories(signed_in, engine):
+    months = signed_in.get("/api/timeline").json()
+    assert {
+        "year": 1403,
+        "month": 2,
+        "start": "2024-04-20",
+        "end": "2024-05-20",
+        "count": 1,
+    } in months
+    assert signed_in.get("/api/duplicates").json() == []
+    [first, *_] = signed_in.get("/api/search", params={"q": "رسید"}).json()["items"]
+    url = f"/api/assets/{first['id']}/categories"
+    assert signed_in.put(f"{url}/food", params={"member": True}).status_code == 403  # no origin
+    assert signed_in.put(f"{url}/food", params={"member": True}, headers=OURS).status_code == 204
+    assert "food" in signed_in.get(url).json()
+    items = signed_in.get("/api/search", params={"category": "food"}).json()["items"]
+    assert [i["name"] for i in items] == ["2024-05-12 a.png"]
+    assert signed_in.put(f"{url}/x", params={"member": True}, headers=OURS).status_code == 422
+    assert signed_in.get("/api/search", params={"category": "x"}).status_code == 422
+
+
+def test_more_results(signed_in):
+    def page(**params):
+        return [
+            i["id"]
+            for i in signed_in.get("/api/search", params={"limit": 1, **params}).json()["items"]
+        ]
+
+    for q in ("", "رسید"):
+        first, second = page(q=q), page(q=q, offset=1)
+        assert len(first) == len(second) == 1 and first != second
+        assert page(q=q, offset=2) == []
