@@ -7,7 +7,7 @@ name = "memory-os"
 version = "0.1.0"
 description = "Local, private, Persian-first search over your images and screenshots"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"  # onnxruntime has no wheels for 3.15 yet
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Hossein Omidi" }]
