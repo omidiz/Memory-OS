@@ -60,6 +60,7 @@ def test_text_must_agree_to_the_last_digit():
     assert same_text(receipt, [*receipt[:-1], "رفاة"])
     assert not same_text(receipt, [w.replace("250000", "260000") for w in receipt])
     assert not same_text(receipt, [])
+    assert not same_text(receipt, [*receipt, "خداحافظ"])
     assert same_text(["a"], ["xo", "7"])  # noise in a photo
 
 

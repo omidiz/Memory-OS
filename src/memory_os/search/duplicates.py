@@ -9,6 +9,7 @@ from __future__ import annotations
 import sqlite3
 from collections import Counter
 from collections.abc import Sequence
+from difflib import SequenceMatcher
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 MAX_BITS = 14  # of 64 may differ
 MIN_COSINE = 0.92
 MIN_SAME_WORDS = 0.7
+MIN_LIKENESS = 0.5
 FEW_WORDS = 4  # fewer are often letters that OCR sees in leaves and fences
 BLOCK = 1024
 
@@ -51,12 +53,13 @@ def same_text(a: Sequence[str], b: Sequence[str]) -> bool:
     if max(len(a), len(b)) < FEW_WORDS:
         return True
     x, y = Counter(a), Counter(b)
-    digits_x, digits_y = (
-        Counter({w: n for w, n in c.items() if any(d.isdigit() for d in w)}) for c in (x, y)
-    )
-    if digits_x != digits_y:
+    if (x & y).total() < MIN_SAME_WORDS * (x | y).total():
         return False
-    return (x & y).total() >= MIN_SAME_WORDS * (x | y).total()
+    only_x, only_y = " ".join(sorted((x - y).elements())), " ".join(sorted((y - x).elements()))
+    if any(c.isdigit() for c in only_x + only_y):
+        return False
+    # Misread words have a counterpart that looks much like them; one more message in a chat has none.
+    return SequenceMatcher(None, only_x, only_y).ratio() >= MIN_LIKENESS
 
 
 def groups(conn: sqlite3.Connection, looks: VectorIndex) -> list[list[int]]:

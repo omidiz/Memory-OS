@@ -58,9 +58,12 @@ class Watcher(FileSystemEventHandler):
             del self._watches[folder]
         self.unwatched = []
         for folder in wanted - self._watches.keys():
+            if not folder.is_dir():  # not every system reports this
+                self.unwatched.append(str(folder))
+                continue
             try:
                 self._watches[folder] = self._observer.schedule(self, str(folder), recursive=True)
-            except OSError:  # missing, or the system's limit on watches is reached
+            except OSError:  # for example, the system's limit on watches is reached
                 self.unwatched.append(str(folder))
 
     def on_any_event(self, event: FileSystemEvent) -> None:
