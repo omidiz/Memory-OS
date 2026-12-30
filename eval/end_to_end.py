@@ -91,7 +91,7 @@ def main() -> None:
         ranks: dict[str, list[float]] = {"hybrid": [], "text only": [], "image only": []}
         for query, name in queries:
             begin = time.perf_counter()
-            hits = service.search(conn, engine.embedder, query, limit=400).hits
+            hits = service.search(conn, engine.vectors, engine.embedder, query, limit=400).hits
             times.append(time.perf_counter() - begin)
             order = {
                 "hybrid": [h.asset_id for h in hits],
@@ -100,13 +100,13 @@ def main() -> None:
                         conn, service.parse(query, service.date.today()).keywords, None
                     )
                 ),
-                "image only": service._by_vector(
+                "image only": engine.vectors.nearest(
                     conn,
-                    engine.embedder.model_id,
                     engine.embedder.embed_text(
                         service.parse(query, service.date.today()).description
-                    ).tobytes(),
-                    None,
+                    ),
+                    service.ids_in(conn, None),
+                    400,
                 ),
             }
             for mode, found in order.items():

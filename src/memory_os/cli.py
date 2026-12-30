@@ -72,7 +72,7 @@ def search(query: list[str], limit: int = 10) -> None:
 
     engine = Engine(default_paths(), *default_models())
     conn = engine.connect()
-    results = service.search(conn, engine.embedder, " ".join(query), limit=limit)
+    results = service.search(conn, engine.vectors, engine.embedder, " ".join(query), limit=limit)
     if results.query.period:
         typer.echo(
             f"Preferring {results.query.period.start} to {results.query.period.end}", err=True
@@ -101,6 +101,7 @@ def serve(
     token = secrets.token_urlsafe(32)
     url = f"http://127.0.0.1:{port}/?token={token}"
     typer.echo(f"Memory OS is at {url}\nThe link is private to this run. Press Ctrl+C to stop.")
+    engine.warm_up()
     engine.index_in_background()
     if open_browser:
         webbrowser.open(url)

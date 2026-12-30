@@ -20,7 +20,6 @@ dependencies = [
   "onnxruntime>=1.20",
   "pillow>=10.4",
   "platformdirs>=4",
-  "sqlite-vec>=0.1.6",
   "tokenizers>=1.0.1,<2",
   "typer>=0.12",
   "uvicorn>=0.30",

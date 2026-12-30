@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
+
+import numpy as np
 
 from memory_os.models.base import ImageEmbedder
 from memory_os.query_dates import Period
 from memory_os.search.fusion import fuse
 from memory_os.search.query import MIN_PREFIX, Query, matches, parse
+from memory_os.search.vectors import VectorIndex
 
 CANDIDATES = 200  # per ranking
-TEXT_WEIGHT = 1.5  # all the words being there says more than looking similar
+# An image with all the query's words outranks any that merely looks right, but one shared word means little: the
+# weight falls with the cube of the share of words found (docs/benchmarks.md has the comparison).
+TEXT_WEIGHT = 3.0
 PERIOD_BOOST = (
     1.5  # dates of copied files are unreliable, so a date in the query lifts results but hides none
 )
@@ -23,7 +29,6 @@ class Hit:
     asset_id: int
     score: float
     by_text: bool
-    by_image: bool
     in_period: bool
     matched: tuple[str, ...] = ()  # query keywords found in the text
 
@@ -36,6 +41,7 @@ class Results:
 
 def search(
     conn: sqlite3.Connection,
+    vectors: VectorIndex,
     embedder: ImageEmbedder,
     text: str,
     *,
@@ -45,41 +51,40 @@ def search(
 ) -> Results:
     """``only`` is a hard filter, chosen by the user; a period written in the query is just a preference."""
     query = parse(text, today or date.today())
+    if not query.description:  # only a time: everything from then, newest first
+        return Results(
+            query, [Hit(i, 0.0, False, True) for i in recent(conn, [query.period, only], limit)]
+        )
     matched = _by_text(conn, query.keywords, only)
-    similar = (
-        _by_vector(conn, embedder.model_id, embedder.embed_text(query.description).tobytes(), only)
-        if query.description
-        else []
+    similar = vectors.nearest(
+        conn, embedder.embed_text(query.description), ids_in(conn, only), CANDIDATES
     )
-    if not query.description and query.period:  # only a time: everything from then, newest first
-        ids = _ids_in(conn, query.period, only, limit)
-        return Results(query, [Hit(i, 0.0, False, False, True) for i in ids])
     coverage = {
-        id_: TEXT_WEIGHT * len(words) / len(query.keywords) for id_, words in matched.items()
+        i: TEXT_WEIGHT * (len(words) / len(query.keywords)) ** 3 for i, words in matched.items()
     }
     scores = fuse([(matched, coverage), (similar, 1.0)])
-    dated = _in_period(conn, scores, query.period)
+    dated = scores.keys() & ids_in(conn, query.period) if query.period else set()
     for id_ in dated:
         scores[id_] *= PERIOD_BOOST
-    looks = set(similar)
+    best = sorted(scores.items(), key=lambda item: -item[1])[:limit]
     hits = [
-        Hit(id_, score, id_ in matched, id_ in looks, id_ in dated, tuple(matched.get(id_, ())))
-        for id_, score in sorted(scores.items(), key=lambda item: -item[1])[:limit]
+        Hit(id_, score, id_ in matched, id_ in dated, tuple(matched.get(id_, ())))
+        for id_, score in best
     ]
     return Results(query, hits)
 
 
 def similar_to(
-    conn: sqlite3.Connection, model_id: str, asset_id: int, limit: int = 60
+    conn: sqlite3.Connection, vectors: VectorIndex, asset_id: int, limit: int = 60
 ) -> list[int]:
     row = conn.execute(
-        "SELECT vector FROM embeddings WHERE asset_id = ? AND model_id = ?", (asset_id, model_id)
+        "SELECT vector FROM embeddings WHERE asset_id = ? AND model_id = ?",
+        (asset_id, vectors.model_id),
     ).fetchone()
     if row is None:
         return []
-    return [i for i in _by_vector(conn, model_id, row["vector"], None, limit + 1) if i != asset_id][
-        :limit
-    ]
+    vector = np.frombuffer(row["vector"], np.float32)
+    return vectors.nearest(conn, vector, ids_in(conn, None) - {asset_id}, limit)
 
 
 def _by_text(
@@ -101,21 +106,6 @@ def _by_text(
     return dict(sorted(found.items(), key=lambda item: -len(item[1])))
 
 
-def _by_vector(
-    conn: sqlite3.Connection,
-    model_id: str,
-    vector: bytes,
-    only: Period | None,
-    limit: int = CANDIDATES,
-) -> list[int]:
-    rows = conn.execute(
-        f"""SELECT e.asset_id FROM embeddings e JOIN assets a ON a.id = e.asset_id
-            WHERE e.model_id = ? AND {_FILTER} ORDER BY vec_distance_cosine(e.vector, ?) LIMIT ?""",
-        (model_id, *bounds(only), vector, limit),
-    )
-    return [row["asset_id"] for row in rows]
-
-
 _FILTER = "a.taken_at >= ? AND a.taken_at < ?"
 
 
@@ -124,17 +114,19 @@ def bounds(period: Period | None) -> tuple[str, str]:
     return (period.start.isoformat(), f"{period.end.isoformat()}T~") if period else ("", "~")
 
 
-def _in_period(conn: sqlite3.Connection, ids: dict[int, float], period: Period | None) -> set[int]:
-    if period is None:
-        return set()
-    rows = conn.execute(f"SELECT a.id FROM assets a WHERE {_FILTER}", bounds(period))
-    return {row["id"] for row in rows} & ids.keys()
-
-
-def _ids_in(conn: sqlite3.Connection, period: Period, only: Period | None, limit: int) -> list[int]:
+def ids_in(conn: sqlite3.Connection, period: Period | None) -> set[int]:
     rows = conn.execute(
-        f"""SELECT a.id FROM assets a WHERE {_FILTER} AND {_FILTER} AND a.status = 'done'
-            ORDER BY a.taken_at DESC LIMIT ?""",
-        (*bounds(period), *bounds(only), limit),
+        f"SELECT a.id FROM assets a WHERE {_FILTER} AND a.status = 'done'", bounds(period)
+    )
+    return {row["id"] for row in rows}
+
+
+def recent(conn: sqlite3.Connection, periods: Iterable[Period | None], limit: int) -> list[int]:
+    """Newest first, inside all the given periods."""
+    limits = [bounds(period) for period in periods]
+    rows = conn.execute(
+        """SELECT id FROM assets WHERE taken_at >= ? AND taken_at < ? AND status = 'done'
+           ORDER BY taken_at DESC LIMIT ?""",
+        (max(start for start, _ in limits), min(end for _, end in limits), limit),
     )
     return [row["id"] for row in rows]

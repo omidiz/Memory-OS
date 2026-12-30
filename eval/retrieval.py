@@ -14,12 +14,14 @@ import tarfile
 import time
 import urllib.request
 import zipfile
+from datetime import date
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 from memory_os.models.siglip import SiglipEmbedder
+from memory_os.search.query import parse
 
 DATA = Path(__file__).parent / "data" / "xm3600"
 CAPTIONS = "https://google.github.io/crossmodal-3600/web-data/captions.zip"
@@ -77,6 +79,11 @@ def main() -> None:
     parser.add_argument("--langs", nargs="+", default=["fa"])
     parser.add_argument("--threads", type=int)
     parser.add_argument("--max-queries", type=int, default=2000)
+    parser.add_argument(
+        "--frame",
+        choices=["raw", "parsed"],
+        help="wrap each Persian caption in an everyday request, and search with it as it is or after our query parsing",
+    )
     args = parser.parse_args()
     fetch()
     for spec in args.models:
@@ -89,6 +96,12 @@ def main() -> None:
             model.embed_text("warm up")
             ranks, times = [], []
             for caption, target in (pairs[i] for i in pick):
+                if args.frame:
+                    caption = (
+                        f"اون عکسی که چند ماه پیش ذخیره کرده بودم و دربارهٔ {caption} بود رو پیدا کن"
+                    )
+                if args.frame == "parsed":
+                    caption = parse(caption, date.today()).description
                 start = time.perf_counter()
                 query = model.embed_text(caption)
                 times.append(1000 * (time.perf_counter() - start))
@@ -100,6 +113,7 @@ def main() -> None:
                     {
                         "model": spec,
                         "lang": lang,
+                        "frame": args.frame,
                         "images": len(keys),
                         "queries": len(r),
                         **{f"R@{k}": round(100 * float((r <= k).mean()), 1) for k in (1, 5, 10)},

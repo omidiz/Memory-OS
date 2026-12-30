@@ -95,11 +95,12 @@ export function App() {
               </>
             ) : (
               results?.period && (
-                <span className="time">
+                <span>
+                  تصویرهای{" "}
                   {results.period.start === results.period.end
                     ? formatDate(results.period.start)
                     : `${formatDate(results.period.start)} تا ${formatDate(results.period.end)}`}{" "}
-                  بالاتر آمده‌اند
+                  بالاتر می‌آیند
                 </span>
               )
             )}

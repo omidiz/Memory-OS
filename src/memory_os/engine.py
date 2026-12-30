@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from memory_os.config import Paths, worker_threads
 from memory_os.ingest.scanner import ScanReport, scan
 from memory_os.ingest.worker import process_pending
 from memory_os.models.base import ImageEmbedder, OcrEngine
+from memory_os.search.vectors import VectorIndex
 
 
 def default_models() -> tuple[ImageEmbedder, OcrEngine]:
@@ -36,6 +38,7 @@ class Engine:
         self.paths = paths
         self.embedder = embedder
         self.ocr = ocr
+        self.vectors = VectorIndex(embedder.model_id)
         self.progress = Progress()
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -57,6 +60,15 @@ class Engine:
             return report
         finally:
             conn.close()
+
+    def warm_up(self) -> None:
+        """Load the text model in the background, or the first search would wait seconds for it."""
+
+        def load() -> None:
+            with contextlib.suppress(Exception):  # the first search will report the problem
+                self.embedder.embed_text("")
+
+        threading.Thread(target=load, name="warm-up", daemon=True).start()
 
     def index_in_background(self) -> None:
         """Start indexing, or make the current run look again when it is finished."""

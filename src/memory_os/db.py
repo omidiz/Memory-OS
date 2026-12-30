@@ -5,20 +5,17 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-import sqlite_vec
-
 SCHEMA_VERSION = 1
 
 # assets: one row per distinct image content; locations: every path that content was seen at. A moved file is
 # therefore never processed twice, and exact duplicates are simply assets with several locations.
 #
-# Vectors are plain BLOBs compared with sqlite-vec's distance function, not a vec0 virtual table: the search is
-# exhaustive either way, and only ordinary rows are really erased by `secure_delete`.
+# AUTOINCREMENT: ids are never reused, so vectors held in memory cannot be taken for those of a newer image.
 SCHEMA = """
 CREATE TABLE folders (path TEXT PRIMARY KEY);
 CREATE TABLE excluded (path TEXT PRIMARY KEY);
 CREATE TABLE assets (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   sha256 TEXT NOT NULL UNIQUE,
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
   error TEXT,
@@ -38,10 +35,11 @@ CREATE TABLE locations (
 );
 CREATE INDEX locations_asset ON locations (asset_id);
 CREATE TABLE embeddings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   asset_id INTEGER NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
   model_id TEXT NOT NULL,
   vector BLOB NOT NULL,
-  PRIMARY KEY (asset_id, model_id)
+  UNIQUE (asset_id, model_id)
 );
 CREATE VIRTUAL TABLE asset_text USING fts5 (body, tokenize = 'unicode61');
 INSERT INTO asset_text (asset_text, rank) VALUES ('secure-delete', 1);
@@ -55,9 +53,6 @@ def connect(path: Path) -> sqlite3.Connection:
     """Open (and create if needed) the index. Never use one connection from two threads at once."""
     conn = sqlite3.connect(path, timeout=30, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    conn.enable_load_extension(True)
-    sqlite_vec.load(conn)
-    conn.enable_load_extension(False)
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA foreign_keys = ON")

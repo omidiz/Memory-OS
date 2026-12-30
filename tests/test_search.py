@@ -34,7 +34,7 @@ def names(conn, ids):
 
 
 def find(conn, engine, text, **options):
-    results = search(conn, engine.embedder, text, today=TODAY, **options)
+    results = search(conn, engine.vectors, engine.embedder, text, today=TODAY, **options)
     return names(conn, [h.asset_id for h in results.hits]), results
 
 
@@ -79,10 +79,27 @@ def test_similar(conn, engine):
     [neurons] = [
         r[0] for r in conn.execute("SELECT asset_id FROM locations WHERE path LIKE '%neurons%'")
     ]
-    found = names(conn, similar_to(conn, engine.embedder.model_id, neurons))
+    found = names(conn, similar_to(conn, engine.vectors, neurons))
     assert found[0] == "2024-02-01 receipt" and "2025-07-10 neurons" not in found
 
 
 def test_fusion_rewards_agreement():
     scores = fuse([([1, 2, 3], 1.0), ([3, 4], {3: 1.0, 4: 1.0})])
     assert max(scores, key=scores.get) == 3
+
+
+def test_new_and_forgotten_images_while_running(conn, engine, pictures, draw):
+    assert "2026-12-29 forest" in find(conn, engine, "سبز")[0]
+    draw(pictures / "2026-12-30 garden.png", "سبز")
+    engine.index()
+    assert "2026-12-30 garden" in find(conn, engine, "سبز")[0]
+    library.forget_path(conn, engine.paths, pictures / "2026-12-30 garden.png")
+    draw(pictures / "2026-12-30 sea.png", "آبی")  # must not be taken for the forgotten one
+    engine.index()
+    assert find(conn, engine, "سبز")[0][0] == "2026-12-29 forest"
+    assert find(conn, engine, "سبز")[0][-1] != "2026-12-29 forest"
+
+
+def test_one_shared_word_does_not_beat_a_similar_picture(conn, engine):
+    found, _ = find(conn, engine, "چمن سبز پهناور کنار رودخانه بانک")  # "بانک" is on a receipt
+    assert found[0] == "2026-12-29 forest"

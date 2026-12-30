@@ -117,12 +117,11 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
     ) -> dict:
         only = Period(start or date.min, end or date.max) if start or end else None
         if not q.strip():
-            rows = conn.execute(
-                "SELECT id FROM assets WHERE status = 'done' AND taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC LIMIT ?",
-                (*service.bounds(only), limit),
-            ).fetchall()
-            return {"period": None, "items": [card(conn, r["id"]) for r in rows]}
-        results = service.search(conn, engine.embedder, q, only=only, limit=limit)
+            return {
+                "period": None,
+                "items": [card(conn, i) for i in service.recent(conn, [only], limit)],
+            }
+        results = service.search(conn, engine.vectors, engine.embedder, q, only=only, limit=limit)
         period = results.query.period
         return {
             "period": {"start": period.start, "end": period.end} if period else None,
@@ -140,7 +139,7 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
     @app.get("/api/assets/{asset_id}/similar")
     def similar(conn: Conn, asset_id: int) -> dict:
         sha_of(conn, asset_id)
-        ids = service.similar_to(conn, engine.embedder.model_id, asset_id)
+        ids = service.similar_to(conn, engine.vectors, asset_id)
         return {"period": None, "items": [card(conn, i) for i in ids]}
 
     @app.get("/api/assets/{asset_id}/thumb")
