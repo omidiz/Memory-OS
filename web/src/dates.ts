@@ -45,3 +45,11 @@ export function ranges(today = new Date()): Range[] {
     }),
   ];
 }
+
+/** Seconds as a player shows them: ۳:۰۷ or ۱:۰۲:۰۳ */
+export const formatTime = (seconds: number) => {
+  const whole = Math.floor(seconds);
+  const parts = [Math.floor(whole / 3600), Math.floor(whole / 60) % 60, whole % 60];
+  if (parts[0] === 0) parts.shift();
+  return parts.map((part, i) => part.toLocaleString("fa-IR", { minimumIntegerDigits: i ? 2 : 1 })).join(":");
+};

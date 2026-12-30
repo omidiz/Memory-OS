@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, CATEGORIES, type Item, type Month, type Results, type Status } from "./api";
-import { formatDate, MONTHS, number, plainNumber, type Range, ranges } from "./dates";
+import { formatDate, formatTime, MONTHS, number, plainNumber, type Range, ranges } from "./dates";
 import { Detail } from "./Detail";
 import { Duplicates } from "./Duplicates";
 import { Folders } from "./Folders";
@@ -8,11 +8,13 @@ import { Timeline } from "./Timeline";
 
 const TYPING_PAUSE = 350;
 const PAGE_SIZE = 60; // of the server
-const KIND_NAMES = { "": "فایل‌ها", image: "تصویرها", document: "سندها" };
+const KIND_NAMES = { "": "فایل‌ها", image: "تصویرها", document: "سندها", video: "ویدئوها", audio: "صداها" };
 const KINDS = [
   ["", "همه چیز"],
   ["image", "تصویرها"],
   ["document", "سندها"],
+  ["video", "ویدئوها"],
+  ["audio", "صداها"],
 ];
 
 export function App() {
@@ -183,7 +185,7 @@ export function App() {
         {error && <p className="notice error">جست‌وجو انجام نشد: {error}</p>}
         {firstRun ? (
           <div className="notice">
-            <p>هنوز پوشه‌ای اضافه نشده است. پوشهٔ تصاویر، اسکرین‌شات‌ها یا سندهایت را اضافه کن تا قابل جست‌وجو شوند.</p>
+            <p>هنوز پوشه‌ای اضافه نشده است. پوشهٔ تصاویر، سندها، ویدئوها یا صداهایت را اضافه کن تا قابل جست‌وجو شوند.</p>
             <button className="primary" onClick={() => setShowFolders(true)}>
               افزودن پوشه
             </button>
@@ -252,9 +254,14 @@ function Tile({ item, onOpen }: { item: Item; onOpen: () => void }) {
     <li className={item.kind} style={{ "--ratio": ratio } as React.CSSProperties}>
       <button onClick={onOpen}>
         {item.thumb ? (
-          <img src={`/api/assets/${item.id}/thumb`} alt={item.name} loading="lazy" />
+          <img src={`/api/assets/${item.id}/${item.kind === "video" && item.time ? `frame?time=${item.time}` : "thumb"}`} alt={item.name} loading="lazy" />
         ) : (
-          <Sheet text={item.text} label={item.name} />
+          <Sheet text={item.text || item.name} label={item.name} />
+        )}
+        {item.seconds !== null && (
+          <span className="play">
+            ▶ {item.time ? `از ${formatTime(item.time)}` : formatTime(item.seconds)}
+          </span>
         )}
       </button>
       <div className="caption">
@@ -263,7 +270,7 @@ function Tile({ item, onOpen }: { item: Item; onOpen: () => void }) {
             {item.snippet.map(([piece, match], i) => (match ? <mark key={i}>{piece}</mark> : piece))}
           </p>
         )}
-        {item.kind === "document" && (
+        {item.kind !== "image" && (
           <bdi className="name" title={item.name}>
             {item.name}
           </bdi>
@@ -280,7 +287,7 @@ function Indexing({ status: { counts, progress } }: { status: Status }) {
   if (progress.running && progress.total > 0)
     return (
       <span className="count">
-        <progress value={progress.done} max={progress.total} /> {number(progress.done)} از {number(progress.total)} فایل خوانده شد
+        <progress value={progress.done} max={progress.total} /> {number(Math.floor(progress.done))} از {number(progress.total)} فایل خوانده شد
       </span>
     );
   return <span className="count">{number(counts.done)} فایل</span>;
