@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 
@@ -32,6 +33,7 @@ _STOP = _FRAME | {
     in on at with and or to for is are
     """.split()
 }
+MIN_PREFIX = 3  # shorter keywords must match a whole word
 _LINK = {"و", "از", "در", "به", "and", "from", "in", "on"}
 _WORD = re.compile(rf"[\w{ZWNJ}ًٌٍَُِّْٔ]+")
 
@@ -55,3 +57,26 @@ def parse(text: str, today: date) -> Query:
         description = text.strip()  # nothing but frame words: take them literally
     keywords = [t for t in dict.fromkeys(tokens(description)) if t not in _STOP]
     return Query(description, keywords, period)
+
+
+def matches(word: str, keyword: str) -> bool:
+    """Whether a folded word counts as a keyword: equal, or starting with it unless it is very short."""
+    return word == keyword or (len(keyword) >= MIN_PREFIX and word.startswith(keyword))
+
+
+def snippet(text: str, keywords: Iterable[str]) -> list[tuple[str, bool]]:
+    """The line of ``text`` with most keywords, in pieces: (piece, is a match)."""
+
+    def pieces(line: str) -> list[tuple[str, bool]]:
+        found = []
+        for piece in re.split(f"({_WORD.pattern})", line):
+            hit = any(matches(word, k) for word in tokens(piece) for k in keywords)
+            if found and found[-1][1] == hit:
+                found[-1] = (found[-1][0] + piece, hit)
+            elif piece:
+                found.append((piece, hit))
+        return found
+
+    keywords = list(keywords)
+    lines = [pieces(line) for line in text.splitlines()]
+    return max(lines, key=lambda line: sum(hit for _, hit in line), default=[])

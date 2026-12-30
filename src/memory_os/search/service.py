@@ -9,14 +9,13 @@ from datetime import date
 from memory_os.models.base import ImageEmbedder
 from memory_os.query_dates import Period
 from memory_os.search.fusion import fuse
-from memory_os.search.query import Query, parse
+from memory_os.search.query import MIN_PREFIX, Query, matches, parse
 
 CANDIDATES = 200  # per ranking
 TEXT_WEIGHT = 1.5  # all the words being there says more than looking similar
 PERIOD_BOOST = (
     1.5  # dates of copied files are unreliable, so a date in the query lifts results but hides none
 )
-MIN_PREFIX = 3  # shorter words must match exactly
 
 
 @dataclass(frozen=True)
@@ -98,11 +97,7 @@ def _by_text(
     found = {}
     for row in rows:
         words = row["body"].split()
-        found[row["id"]] = [
-            k
-            for k in keywords
-            if any(w == k or (len(k) >= MIN_PREFIX and w.startswith(k)) for w in words)
-        ]
+        found[row["id"]] = [k for k in keywords if any(matches(w, k) for w in words)]
     return dict(sorted(found.items(), key=lambda item: -len(item[1])))
 
 

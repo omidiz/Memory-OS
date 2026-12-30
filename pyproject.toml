@@ -15,7 +15,7 @@ dependencies = [
   "fastapi>=0.115",
   "huggingface-hub>=0.26",
   "jdatetime>=5",
-  "ketab-ocr>=1.8.1,<2",
+  "ketab-ocr==1.8.1",
   "numpy>=1.26",
   "onnxruntime>=1.20",
   "pillow>=10.4",

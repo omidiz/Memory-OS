@@ -24,10 +24,11 @@ from memory_os import library
 from memory_os.engine import Engine
 from memory_os.query_dates import Period
 from memory_os.search import service
+from memory_os.search.query import snippet
 
 STATIC = Path(__file__).parent / "static"
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+    "Content-Security-Policy": "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "same-origin",
@@ -127,13 +128,12 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
             "period": {"start": period.start, "end": period.end} if period else None,
             "items": [
                 {
-                    **card(conn, hit.asset_id),
-                    "by_text": hit.by_text,
-                    "by_image": hit.by_image,
+                    **item,
                     "in_period": hit.in_period,
-                    "matched": hit.matched,
+                    "snippet": snippet(item["ocr_text"], hit.matched) if hit.matched else [],
                 }
                 for hit in results.hits
+                if (item := card(conn, hit.asset_id))
             ],
         }
 
@@ -190,7 +190,7 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
         try:
             library.add_folder(conn, engine.paths, Path(folder.path))
         except ValueError as error:
-            raise HTTPException(400, str(error)) from error
+            raise HTTPException(400, error.args[0]) from error
         engine.index_in_background()
 
     @app.delete("/api/folders", status_code=204)

@@ -627,7 +627,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "huggingface-hub", specifier = ">=0.26" },
     { name = "jdatetime", specifier = ">=5" },
-    { name = "ketab-ocr", specifier = ">=1.8.1,<2" },
+    { name = "ketab-ocr", specifier = "==1.8.1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnxruntime", specifier = ">=1.20" },
     { name = "pillow", specifier = ">=10.4" },

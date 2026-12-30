@@ -62,7 +62,7 @@ def test_search_and_images(signed_in):
     [first, *_] = signed_in.get("/api/search", params={"q": "رسید"}).json()["items"]
     assert (
         first["name"] == "2024-05-12 a.png"
-        and first["by_text"]
+        and first["snippet"] == [["رسید", True], [" پرداخت", False]]
         and first["taken_at"].startswith("2024-05-12")
     )
     assert signed_in.get(f"/api/assets/{first['id']}/thumb").headers["content-type"] == "image/webp"
@@ -98,4 +98,4 @@ def test_forget(signed_in):
 
 def test_a_wrong_folder_is_explained(signed_in):
     response = signed_in.post("/api/folders", json={"path": "/does/not/exist"}, headers=OURS)
-    assert response.status_code == 400
+    assert (response.status_code, response.json()["detail"]) == (400, "not_a_folder")

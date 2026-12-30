@@ -8,9 +8,10 @@ from functools import cached_property
 
 import numpy as np
 import onnxruntime as ort
-from huggingface_hub import hf_hub_download
 from PIL import Image
 from tokenizers import CompiledTokenizer, Tokenizer
+
+from memory_os.models.hub import fetch
 
 MAX_TOKENS = 64  # the text encoder was trained with exactly this many
 PAD, EOS = 0, 1
@@ -63,7 +64,7 @@ class SiglipEmbedder:
         self.model_id = f"siglip2-{variant}-{vision}"
 
     def _path(self, name: str) -> str:
-        return hf_hub_download(self.variant.repo, name, revision=self.variant.revision)
+        return fetch(self.variant.repo, name, self.variant.revision)
 
     def _session(self, part: str) -> ort.InferenceSession:
         precision = self.precision[part]

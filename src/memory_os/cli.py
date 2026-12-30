@@ -19,6 +19,10 @@ app = typer.Typer(
     add_completion=False,
     help="Search your images and screenshots, in Persian, on your own computer.",
 )
+ADD_ERRORS = {
+    "not_a_folder": "this is not a folder",
+    "own_data": "this folder holds Memory OS's own index",
+}
 PathArg = Annotated[Path, typer.Argument(help="A file or folder")]
 
 
@@ -35,7 +39,7 @@ def add(path: PathArg) -> None:
     try:
         library.add_folder(conn, paths, path)
     except ValueError as error:
-        raise typer.BadParameter(str(error)) from error
+        raise typer.BadParameter(ADD_ERRORS[error.args[0]]) from error
     typer.echo(f"Added {path.expanduser().resolve()}")
 
 

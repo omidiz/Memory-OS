@@ -2,7 +2,8 @@
 
 Ketab OCR's own entry points target book pages: ``KetabOCR.read`` takes each row of the image as one line,
 which glues together the columns, buttons and chat bubbles of a screenshot. Here the line finder's boxes are read
-one by one instead, at a resolution high enough for interface text.
+one by one instead, at a resolution high enough for interface text. These parts are not a public API, which is why
+the package version is pinned exactly.
 """
 
 from __future__ import annotations
@@ -14,32 +15,40 @@ from ketab_ocr import KetabOCR
 from ketab_ocr.book.lines.detect import line_crop
 from ketab_ocr.book.models.english import EnglishReader, looks_english
 from ketab_ocr.book.models.text_lines import DBSettings, TextLineDetector
-from ketab_ocr.ocr import DEFAULT_VERSION, hub_download
 from PIL import Image
+
+from memory_os.models.hub import fetch
+
+REPO, REVISION = "iw4p/ketab-ocr", "0ba393d07de65852f465f76abdf794e17837456a"  # v1.8.1
+READER = "v10"
 
 DETECT_LONG_SIDE = 1600  # PaddleOCR's default of 960 misses small text on a full-HD screenshot
 MAX_SIDE = 4000  # larger photos are scaled down first
 MIN_CONFIDENCE = 0.6  # textures read as letters score low
 
 
+def _file(name: str) -> str:
+    return fetch(REPO, name, REVISION)
+
+
 class KetabOcr:
-    engine_id = f"ketab-{DEFAULT_VERSION}"
+    engine_id = f"ketab-{READER}"
 
     def __init__(self, threads: int | None = None):
         self.threads = threads
 
     @cached_property
     def _reader(self) -> KetabOCR:
-        return KetabOCR(hub_download(f"models/{DEFAULT_VERSION}.onnx"), threads=self.threads)
+        return KetabOCR(_file(f"models/{READER}.onnx"), threads=self.threads)
 
     @cached_property
     def _finder(self) -> TextLineDetector:
         settings = DBSettings(long_side=DETECT_LONG_SIDE)
-        return TextLineDetector(hub_download("book/lines.onnx"), settings, threads=self.threads)
+        return TextLineDetector(_file("book/lines.onnx"), settings, threads=self.threads)
 
     @cached_property
     def _english(self) -> EnglishReader:
-        return EnglishReader(hub_download("book/english.onnx"), threads=self.threads)
+        return EnglishReader(_file("book/english.onnx"), threads=self.threads)
 
     def download(self) -> None:
         """Fetch every file now, so that later runs work offline."""

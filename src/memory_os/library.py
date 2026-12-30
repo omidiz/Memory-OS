@@ -20,15 +20,17 @@ def excluded(conn: sqlite3.Connection) -> set[str]:
 
 
 def add_folder(conn: sqlite3.Connection, paths: Paths, path: Path) -> None:
-    """Watch a folder. Adding something that was forgotten before brings it back."""
+    """Watch a folder. Adding something that was forgotten before brings it back.
+
+    Raises ValueError with "not_a_folder" or "own_data"."""
     path = path.expanduser().resolve()
     was_excluded = conn.execute("DELETE FROM excluded WHERE path = ?", (str(path),)).rowcount
     if path.is_dir():
         if path.is_relative_to(paths.home) or paths.home.is_relative_to(path):
-            raise ValueError(f"{path} contains Memory OS's own data")
+            raise ValueError("own_data")
         conn.execute("INSERT OR IGNORE INTO folders (path) VALUES (?)", (str(path),))
     elif not was_excluded:
-        raise ValueError(f"{path} is not a folder")
+        raise ValueError("not_a_folder")
 
 
 def forget_path(conn: sqlite3.Connection, paths: Paths, path: Path) -> int:
