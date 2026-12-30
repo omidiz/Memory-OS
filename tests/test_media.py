@@ -93,6 +93,17 @@ def test_a_video_is_found_by_what_is_seen_and_said_and_when(engine, conn, folder
     assert conn.execute("SELECT count(*) FROM parts WHERE NOT spoken").fetchone()[0] == 1
 
 
+def test_a_stray_word_does_not_lead_away_from_the_scene(engine, conn, folder):
+    film(folder / "a.mkv", [("قرمز", 6), ("سبز", 6)], sound=12)
+    engine.speech.sentences = [(1, 3, "یک روز خوب در خانه")]
+    engine.index()
+    [hit] = search(conn, engine, "دیوار سبز بلند خانه قدیمی کنار باغ").hits
+    assert (hit.part_id, hit.by_text) == (None, False)
+    assert hit.time == pytest.approx(6, abs=1)
+    [hit] = search(conn, engine, "روز خوب خانه").hits
+    assert hit.time == pytest.approx(1, abs=0.1)
+
+
 def test_a_recording_is_found_and_filtered(engine, conn, folder, draw):
     film(folder / "voice.wav", sound=65)
     draw(folder / "x.png", text="بیمه")

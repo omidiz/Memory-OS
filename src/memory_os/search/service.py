@@ -132,9 +132,13 @@ def search(
         part = word_parts.get(asset)
         if part is None and by_meaning > 0 and by_meaning >= by_look:
             part = meaning_parts[asset]
+        scene = scene_of.get(asset)
+        if scene is not None and by_look > max(named.get(asset, 0.0), by_meaning):
+            part = None  # a stray word that was said must not lead away from the scene
+        elif part is not None:
+            scene = None
         matched = tuple(words.get(part, ()))
-        scene = scene_of.get(asset) if part is None else None
-        hits.append(Hit(asset, score, asset in dated, part, asset in word_parts, matched, scene))
+        hits.append(Hit(asset, score, asset in dated, part, bool(matched), matched, scene))
     hits = sorted(hits, key=lambda hit: (-hit.score, hit.asset_id))[:limit]
     return Results(query, [_with_time(conn, hit) for hit in hits])
 
