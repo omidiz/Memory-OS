@@ -140,6 +140,70 @@ with OCR before and 96% after. Rebuilding takes about 10 ms per page and OCR abo
 without text and for files whose text layer disagrees with what the page shows. What remains wrong is mostly missing or
 extra spaces in one of the fonts.
 
+## Understanding speech
+
+`eval/speech.py`, 2 threads. The talks are 30-second clips from Persian YouTube videos, mostly everyday speech
+([asr-farsi-youtube-chunked-30-seconds](https://huggingface.co/datasets/pourmand1376/asr-farsi-youtube-chunked-30-seconds),
+Apache-2.0). FLEURS (CC BY 4.0) is read aloud. Only words that carry meaning are counted, and they must be spelled the
+same:
+
+| Model | Talks: words heard | Heard words that are right | FLEURS: words heard | Time per second of sound | Download |
+|---|---|---|---|---|---|
+| Whisper small | 34% | 38% | | 0.16 s | 0.49 GB |
+| Omnilingual 300M CTC, int8 | 31% | 36% | 78% | 0.30 s | 0.37 GB |
+| Whisper large-v3-turbo | 63% | 72% | 77% | 0.29 s | 1.6 GB |
+| **Whisper large-v3-turbo Persian (givia v5), int8** | 73% | 85% | 93% (trained on it) | 0.29 to 0.46 s | 0.82 GB |
+
+These are 20 clips of each set. The times were taken while other work was running, so they are upper bounds.
+
+On 60 talks the chosen model hears 74% of the words. With the rules of the app's keyword search, which also match the
+beginnings of words, 77% are found. The subtitles are part of the problem: many turn everyday speech into written
+Persian («می‌خواهد» for «می‌خواد»). In four clips they do not belong to the sound at all: in three the speech is over early,
+and one is an English lecture with Persian subtitles. Without those four, which were picked out by listening with two
+models after seeing the scores, 82% of the words are found. The model may have been trained on some of these
+YouTube channels; this could not be checked.
+
+- Reading a bad window again with a beam of 5, without times, with a penalty for repetition or with random
+  sampling did not help, so nothing is read twice.
+- On silence, noise and synthetic music the chosen model writes nothing. The original model writes «موسیقی».
+- The language is recognised every 30 seconds. The English lecture came out in English, but in clips of three to four
+  seconds English and German were taken for Persian.
+
+## Videos
+
+A video is looked at once a second, and a frame is kept when it differs from the last one that was kept. `eval/scenes.py` makes twelve
+videos, 18 minutes together, from 120 photos shown for 2 to 20 seconds with zooms and an unsteady hand:
+
+| Frames | Per minute | Views with at least one frame |
+|---|---|---|
+| Every 2 seconds | 30.0 | 100% |
+| Every 5 seconds | 12.2 | 89% |
+| Every 10 seconds | 6.1 | 72% |
+| **When 20 of 64 fingerprint bits or 15% of the colour change** | 8.4 | 100% |
+| When 28 bits or 20% change | 6.9 | 98% |
+
+### Finding the video and the moment
+
+`eval/videos.py` adds 24 files, 32 minutes together, to the library of 170 images: the twelve videos above with 36 of the talks as
+their sound, eight recordings with the other 24 talks, and four silent videos of the 16 screenshots. The questions about
+talks were written from the subtitles, mostly in other words. Photos that are also in the library as files are left out.
+
+| Requests for | R@1 | R@5 | R@10 | Right moment |
+|---|---|---|---|---|
+| a photo seen in a video (116), "the video of …" | 78% | 94% | 97% | 96% |
+| the same, kind not said | 63% | 88% | 96% | 96% |
+| a talk (30), "the video where they talk about …" | 87% | 93% | 97% | 100% |
+| the same, kind not said | 90% | 93% | 97% | 100% |
+| a screenshot shown in a video (14) | 100% | 100% | 100% | 100% |
+| photos as before (150) | 82% | 99% | 99% | |
+| screenshots as before (16) | 69% | 100% | 100% | |
+
+"Right moment" counts the files that were found, and allows 10 seconds before or after. It was 71% for photos until a
+stray word that was said could no longer outweigh the scene; that was changed after seeing these numbers. The
+screenshots are now also in the videos, which compete with them: without the videos the result is still 81% / 100% / 100%.
+
+Reading took 14 minutes, 0.45 seconds for each second of video or sound, with other work running beside it.
+
 ## Nearly identical images
 
 `eval/duplicates.py`. Copies count as found when the fingerprint, the image model and the text all agree:
@@ -184,6 +248,8 @@ A vector takes 3 KB, so 10,000 images need about 31 MB, plus their thumbnails.
 
 ## Limits
 
+- The videos were made for the test: photos with a moving view, talks cut into pieces of 30
+  seconds, clean sound. Films from phones, with wind and several people talking at once, have not been measured.
 - 16 screenshot requests are few: one more or less changes a score by 6 points. The person who wrote them also knew
   the screenshots.
 - The weights, thresholds and the centring share were chosen on this small library, which the pipeline and mixed-library
