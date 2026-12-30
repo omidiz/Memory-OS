@@ -20,9 +20,11 @@ dependencies = [
   "onnxruntime>=1.20",
   "pillow>=10.4",
   "platformdirs>=4",
+  "pypdfium2>=5,<6",
   "tokenizers>=1.0.1,<2",
   "typer>=0.12",
   "uvicorn>=0.30",
+  "watchdog>=6,<8",
 ]
 
 [project.scripts]

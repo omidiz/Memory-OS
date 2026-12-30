@@ -19,6 +19,7 @@ import numpy as np
 from memory_os import library
 from memory_os.config import Paths
 from memory_os.engine import Engine
+from memory_os.models.e5 import E5Embedder
 from memory_os.models.ocr import KetabOcr
 from memory_os.models.siglip import CENTRE, SiglipEmbedder
 from memory_os.search import service
@@ -68,6 +69,7 @@ def main() -> None:
         Paths(LIBRARY / "home"),
         SiglipEmbedder(threads=args.threads, centre=args.centre),
         KetabOcr(args.threads),
+        E5Embedder(threads=args.threads),
     )
     conn = engine.connect()
     library.add_folder(conn, engine.paths, files)
@@ -94,22 +96,24 @@ def main() -> None:
         ranks: dict[str, list[float]] = {"hybrid": [], "text only": [], "image only": []}
         for query, name in queries:
             begin = time.perf_counter()
-            hits = service.search(conn, engine.vectors, engine.embedder, query, limit=400).hits
+            hits = service.search(conn, engine, query, limit=400).hits
             times.append(time.perf_counter() - begin)
+            parsed, everything = service.parse(query, service.date.today()), service.Filter()
+            asset_of = service.parts_in(conn, everything)
             order = {
                 "hybrid": [h.asset_id for h in hits],
                 "text only": list(
-                    service._by_text(
-                        conn, service.parse(query, service.date.today()).keywords, None
+                    service._best_parts(
+                        service._by_words(conn, parsed.keywords, everything), asset_of
                     )
                 ),
-                "image only": engine.vectors.nearest(
-                    conn,
-                    engine.embedder.embed_text(
-                        service.parse(query, service.date.today()).description
-                    ),
-                    service.ids_in(conn, None),
-                    400,
+                "image only": list(
+                    engine.looks.nearest(
+                        conn,
+                        engine.embedder.embed_text(parsed.description),
+                        service.ids_in(conn, everything),
+                        400,
+                    )
                 ),
             }
             for mode, found in order.items():

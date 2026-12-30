@@ -8,20 +8,23 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from memory_os import db
+from memory_os import db, library
 from memory_os.config import Paths, worker_threads
 from memory_os.ingest.scanner import ScanReport, scan
+from memory_os.ingest.watcher import Watcher
 from memory_os.ingest.worker import process_pending
-from memory_os.models.base import ImageEmbedder, OcrEngine
+from memory_os.models.base import ImageEmbedder, OcrEngine, TextEmbedder
+from memory_os.search.categories import Categories
 from memory_os.search.vectors import VectorIndex
 
 
-def default_models() -> tuple[ImageEmbedder, OcrEngine]:
+def default_models() -> tuple[ImageEmbedder, OcrEngine, TextEmbedder]:
+    from memory_os.models.e5 import E5Embedder
     from memory_os.models.ocr import KetabOcr  # imported late: `memory-os --help` should be instant
     from memory_os.models.siglip import SiglipEmbedder
 
     threads = worker_threads()
-    return SiglipEmbedder(threads=threads), KetabOcr(threads=threads)
+    return SiglipEmbedder(threads=threads), KetabOcr(threads=threads), E5Embedder(threads=threads)
 
 
 @dataclass
@@ -33,17 +36,23 @@ class Progress:
 
 
 class Engine:
-    def __init__(self, paths: Paths, embedder: ImageEmbedder, ocr: OcrEngine):
+    def __init__(
+        self, paths: Paths, embedder: ImageEmbedder, ocr: OcrEngine, text_embedder: TextEmbedder
+    ):
         paths.create()
         self.paths = paths
         self.embedder = embedder
         self.ocr = ocr
-        self.vectors = VectorIndex(embedder.model_id)
+        self.text_embedder = text_embedder
+        self.looks = VectorIndex(embedder.model_id)
+        self.meanings = VectorIndex(text_embedder.model_id, "part_vectors", "part_id")
+        self.categories = Categories(embedder)
         self.progress = Progress()
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._again = False
         self._thread: threading.Thread | None = None
+        self.watcher: Watcher | None = None
 
     def connect(self) -> sqlite3.Connection:
         return db.connect(self.paths.db)
@@ -53,22 +62,38 @@ class Engine:
     ) -> ScanReport:
         conn = self.connect()
         try:
+            if self.watcher:  # before reading, so that no change falls between the two
+                self.watcher.sync(library.folders(conn))
             report = scan(conn, self.paths)
             process_pending(
-                conn, self.paths, self.embedder, self.ocr, on_progress, self._stop.is_set
+                conn,
+                self.paths,
+                self.embedder,
+                self.ocr,
+                self.text_embedder,
+                on_progress,
+                self._stop.is_set,
             )
             return report
         finally:
             conn.close()
 
     def warm_up(self) -> None:
-        """Load the text model in the background, or the first search would wait seconds for it."""
+        """Load the models for queries in the background, or the first search would wait seconds for it."""
 
         def load() -> None:
             with contextlib.suppress(Exception):  # the first search will report the problem
                 self.embedder.embed_text("تصویر")
+                self.text_embedder.embed_query("متن")
+                self.categories.load()
 
         threading.Thread(target=load, name="warm-up", daemon=True).start()
+
+    def watch(self) -> None:
+        """Index now, and again whenever files change."""
+        self.watcher = Watcher(self.index_in_background)
+        self.watcher.start()
+        self.index_in_background()
 
     def index_in_background(self) -> None:
         """Start indexing, or make the current run look again when it is finished."""
@@ -97,5 +122,7 @@ class Engine:
 
     def close(self) -> None:
         self._stop.set()
+        if self.watcher:
+            self.watcher.close()
         if self._thread:
             self._thread.join(timeout=30)

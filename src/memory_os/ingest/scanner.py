@@ -7,7 +7,6 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
@@ -15,14 +14,18 @@ from PIL import Image
 from memory_os import library
 from memory_os.config import Paths
 from memory_os.db import transaction
+from memory_os.ingest import documents
 from memory_os.ingest.dates import taken_at
 
-EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+IMAGES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+EXTENSIONS = IMAGES | documents.EXTENSIONS
+# Full of text files that nobody means to search for.
+SKIPPED_FOLDERS = {"node_modules", "__pycache__", "venv", "site-packages"}
 
 
 @dataclass
 class ScanReport:
-    added: int = 0  # images never seen before
+    added: int = 0  # files never seen before
     removed: int = 0  # paths that no longer exist
     unreadable: list[str] = field(default_factory=list)
 
@@ -38,7 +41,7 @@ def scan(conn: sqlite3.Connection, paths: Paths) -> ScanReport:
             report.unreadable.append(str(folder))
             continue
         errors: list[OSError] = []
-        for path in _images(folder, excluded, errors):
+        for path in _files(folder, excluded, errors):
             seen.add(str(path))
             try:
                 report.added += _record(conn, path)
@@ -58,10 +61,14 @@ def scan(conn: sqlite3.Connection, paths: Paths) -> ScanReport:
     return report
 
 
-def _images(folder: Path, excluded: set[str], errors: list[OSError]) -> Iterator[Path]:
+def _files(folder: Path, excluded: set[str], errors: list[OSError]) -> Iterator[Path]:
     for root, dirs, files in os.walk(folder, onerror=errors.append):
         base = Path(root)
-        dirs[:] = [d for d in dirs if not d.startswith(".") and str(base / d) not in excluded]
+        dirs[:] = [
+            d
+            for d in dirs
+            if not d.startswith(".") and d not in SKIPPED_FOLDERS and str(base / d) not in excluded
+        ]
         for name in files:
             path = base / name
             if (
@@ -90,8 +97,8 @@ def _record(conn: sqlite3.Connection, path: Path) -> bool:
     with transaction(conn):
         if row is None:
             asset_id = conn.execute(
-                "INSERT INTO assets (sha256, taken_at, date_source) VALUES (?, ?, ?)",
-                (sha256, date, source),
+                "INSERT INTO assets (sha256, kind, taken_at, date_source) VALUES (?, ?, ?, ?)",
+                (sha256, "image" if path.suffix.lower() in IMAGES else "document", date, source),
             ).lastrowid
         else:
             asset_id = row["id"]
@@ -113,6 +120,6 @@ def _date(path: Path, mtime: float) -> tuple[str, str]:
     try:
         with Image.open(path) as image:
             date, source = taken_at(path, image, mtime)
-    except Exception:  # not a readable image: the worker reports it
-        date, source = datetime.fromtimestamp(mtime).replace(microsecond=0), "mtime"
+    except Exception:  # a document, or a damaged image, which the worker reports
+        date, source = taken_at(path, None, mtime)
     return date.isoformat(), source

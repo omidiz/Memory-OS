@@ -88,3 +88,18 @@ def test_words_inside_the_description_are_kept():
 
 def test_a_query_of_only_frame_words_is_taken_literally():
     assert parse("پیدا کن", TODAY).description == "پیدا کن"
+
+
+@pytest.mark.parametrize(
+    ("text", "kind", "description"),
+    [
+        ("اون عکسی که گربه توش بود", "image", "گربه"),
+        ("یادداشتی که درباره گربه بود", "document", "گربه"),
+        ("سند خانه", "document", "سند خانه"),  # the word may also be what it is about
+        ("گربه", None, "گربه"),
+        ("عکس یا یادداشت گربه", None, "یا یادداشت گربه"),
+    ],
+)
+def test_the_kind_of_file_in_the_request(text, kind, description):
+    query = parse(text, TODAY)
+    assert (query.kind, query.description) == (kind, description)

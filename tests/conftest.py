@@ -53,13 +53,37 @@ class FakeOcr:
         return self.texts.get(image.size, "")
 
 
+class FakeTextEmbedder:
+    """The "meaning" of a text is the topics it mentions, under any of their names."""
+
+    TOPICS = (("گربه", "پیشی", "cat"), ("خودرو", "ماشین", "car"), ("بیمه", "insurance"))
+
+    def __init__(self, model_id: str = "fake-text-1"):
+        self.model_id = model_id
+        self.embedded = 0
+
+    def download(self):
+        pass
+
+    def embed_passages(self, texts):
+        self.embedded += len(texts)
+        return np.stack([self._vector(t) for t in texts])
+
+    def embed_query(self, text):
+        return self._vector(text) * np.array([1, 1, 1, 0], np.float32)  # no topic: like nothing
+
+    def _vector(self, text):
+        topics = [float(any(name in text for name in names)) for names in self.TOPICS]
+        return _unit(np.array([*topics, 0.0 if any(topics) else 1.0], np.float32))
+
+
 def _unit(v):
     return (v / np.linalg.norm(v)).astype(np.float32)
 
 
 @pytest.fixture
 def engine(tmp_path: Path) -> Engine:
-    return Engine(Paths(tmp_path / "home"), FakeEmbedder(), FakeOcr())
+    return Engine(Paths(tmp_path / "home"), FakeEmbedder(), FakeOcr(), FakeTextEmbedder())
 
 
 @pytest.fixture

@@ -86,7 +86,7 @@ def extract_period(query: str, today: date) -> tuple[Period | None, str]:
     return None, query
 
 
-def _jalali(year: int, first: int = 1, last: int = 12) -> Period:
+def jalali_months(year: int, first: int = 1, last: int = 12) -> Period:
     """Whole Jalali months ``first`` to ``last``."""
     start = jdatetime.date(year, first, 1).togregorian()
     after = jdatetime.date(year + 1, 1, 1) if last == 12 else jdatetime.date(year, last + 1, 1)
@@ -125,32 +125,32 @@ def _day_month(match: re.Match, today: date) -> Period:
 
 def _month(match: re.Match, today: date) -> Period:
     month = _MONTH[match[1]]
-    return _jalali(int(match[2]), month, month)
+    return jalali_months(int(match[2]), month, month)
 
 
 def _latest_month(match: re.Match, today: date) -> Period:
     now, month = _this_jalali(today), _MONTH[match[1]]
-    return _jalali(now.year if month <= now.month else now.year - 1, month, month)
+    return jalali_months(now.year if month <= now.month else now.year - 1, month, month)
 
 
 def _part_of_relative_year(part: int, year: int) -> Callable[[re.Match, date], Period]:
     def resolve(match: re.Match, today: date) -> Period:
         name, jalali_year = match[part], _relative_year(match[year], today)
         if name in _MONTH:
-            return _jalali(jalali_year, _MONTH[name], _MONTH[name])
-        return _jalali(jalali_year, _SEASON[name], _SEASON[name] + 2)
+            return jalali_months(jalali_year, _MONTH[name], _MONTH[name])
+        return jalali_months(jalali_year, _SEASON[name], _SEASON[name] + 2)
 
     return resolve
 
 
 def _season(match: re.Match, today: date) -> Period:
     first = _SEASON[match[1]]
-    return _jalali(int(match[2]), first, first + 2)
+    return jalali_months(int(match[2]), first, first + 2)
 
 
 def _last_season(match: re.Match, today: date) -> Period:
     now, first = _this_jalali(today), _SEASON[match[1]]
-    return _jalali(now.year if first + 2 < now.month else now.year - 1, first, first + 2)
+    return jalali_months(now.year if first + 2 < now.month else now.year - 1, first, first + 2)
 
 
 def _count_ago(match: re.Match, today: date) -> Period:
@@ -184,7 +184,7 @@ def _jalali_month(back: int) -> Callable[[re.Match, date], Period]:
     def resolve(_: re.Match, today: date) -> Period:
         now = _this_jalali(today)
         year, month = (now.year, now.month - back) if now.month > back else (now.year - 1, 12)
-        return _jalali(year, month, month)
+        return jalali_months(year, month, month)
 
     return resolve
 
@@ -236,8 +236,8 @@ _RULES: list[tuple[re.Pattern, Callable[[re.Match, date], Period]]] = [
             r"last year",
             lambda _, today: Period(date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)),
         ),
-        (_REL_YEAR, lambda match, today: _jalali(_relative_year(match[1], today))),
-        (rf"سال {_JYEAR}", lambda match, _: _jalali(int(match[1]))),
+        (_REL_YEAR, lambda match, today: jalali_months(_relative_year(match[1], today))),
+        (rf"سال {_JYEAR}", lambda match, _: jalali_months(int(match[1]))),
         (r"(?:سال|in) ((?:19|20)\d\d)", _gregorian_year),
     ]
 ]

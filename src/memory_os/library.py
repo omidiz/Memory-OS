@@ -36,7 +36,7 @@ def add_folder(conn: sqlite3.Connection, paths: Paths, path: Path) -> None:
 def forget_path(conn: sqlite3.Connection, paths: Paths, path: Path) -> int:
     """Erase a file or folder from the index and never read it again. The file itself is not touched.
 
-    Copies of a forgotten image are forgotten too: the point is that its content is gone."""
+    Copies of a forgotten file are forgotten too: the point is that its content is gone."""
     path = path.expanduser().resolve()
     for folder in folders(conn):
         if folder.is_relative_to(path):
@@ -67,7 +67,7 @@ def forget_assets(conn: sqlite3.Connection, paths: Paths, asset_ids: Iterable[in
 
 
 def remove_locations(conn: sqlite3.Connection, paths: Paths, locations: Iterable[str]) -> int:
-    """Drop paths, then every image left without one: text, vectors and thumbnail. Returns the images dropped."""
+    """Drop paths, then every asset left without one: text, vectors and thumbnail. Returns how many assets were dropped."""
     with transaction(conn):
         conn.executemany("DELETE FROM locations WHERE path = ?", [(p,) for p in locations])
         orphans = conn.execute(

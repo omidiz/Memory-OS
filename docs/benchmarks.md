@@ -71,16 +71,98 @@ sound natural, and about half avoid the words on the screen. The photo requests 
 
 | Requests for | Ranking | R@1 | R@5 | R@10 |
 |---|---|---|---|---|
-| screenshots (16) | **both** | 75% | 100% | 100% |
-| | text only | 75% | 100% | 100% |
-| | image only | 31% | 44% | 69% |
-| photos (150) | **both** | 84% | 99% | 99% |
-| | text only | 0% | 0% | 0% |
-| | image only | 84% | 99% | 99% |
+| screenshots (16) | **all together** | 81% | 100% | 100% |
+| | words only | 75% | 100% | 100% |
+| | looks only | 31% | 44% | 69% |
+| photos (150) | **all together** | 83% | 99% | 99% |
+| | words only | 0% | 0% | 0% |
+| | looks only | 84% | 99% | 99% |
 
-Neither half can do the other's work, and joining them costs nothing. That took a fix: with a weight in proportion to
-the share of query words found, a single shared word pushed wrong images up. The weight now falls with the cube of
-that share. It was chosen on half of the photo requests; on the other half R@1 rose from 41% to 71% (before centring).
+Neither half can do the other's work, and joining them costs next to nothing. That took a fix: with a weight in
+proportion to the share of query words found, a single shared word pushed wrong images up. The weight now falls with
+the cube of that share. It was chosen on half of the photo requests; on the other half R@1 rose from 41% to 71%
+(before centring).
+
+## Finding text by its meaning
+
+`eval/text_retrieval.py`: 200 Persian questions from [MIRACL](https://huggingface.co/datasets/miracl/miracl)
+(Apache-2.0) among 3,073 passages of Persian Wikipedia, which include the wrong passages people judged for the same
+questions.
+
+| Ranking | R@1 | R@5 | R@10 | Time per passage | Download |
+|---|---|---|---|---|---|
+| Keywords (BM25) | 37.0 | 80.5 | 93.5 | | |
+| e5-small, fp32 | 57.5 | 92.5 | 99.0 | 42 ms | 0.49 GB |
+| **e5-small, q4f16** | 52.5 | 93.0 | 99.5 | 38 ms | 0.21 GB |
+| e5-small, int8 | 52.5 | 89.5 | 98.0 | 16 ms | 0.13 GB |
+| e5-base, int8 | 48.0 | 92.5 | 97.5 | 40 ms | 0.29 GB |
+
+The larger model had to be at least 3 points better at R@10 to be worth its size. It is not better at all. The int8
+file is twice as fast but loses 3.5 points at R@5.
+
+### Images and documents in one list
+
+These questions share many words with their answers. Everyday requests for one's own notes do not, so
+`eval/mixed.py` adds 30 short notes with a request for each that mostly avoids its words («کادو برای مادرم چی بگیرم» for
+«ایده‌های هدیهٔ تولد مامان: روسری ابریشمی…»), and puts everything in one library: 150 photos, 20 screenshots, 3,103 texts.
+Found within the first 1 / 3 / 10 results:
+
+| Requests for | Without meaning | With a strict threshold | **What the app does** |
+|---|---|---|---|
+| photos, "the photo that …" | 84 / 97 / 99 | 83 / 97 / 99 | 81 / 95 / 99 |
+| photos, bare description | 83 / 96 / 99 | 82 / 95 / 99 | 50 / 87 / 99 |
+| screenshots | 69 / 75 / 100 | 56 / 75 / 100 | 69 / 100 / 100 |
+| 15 notes | 0 / 0 / 0 | 7 / 20 / 20 | 33 / 47 / 73 |
+| 15 notes, "the note about …" | 0 / 0 / 0 | 20 / 20 / 27 | 53 / 60 / 87 |
+| 15 held-out notes | 0 / 0 / 0 | 7 / 20 / 20 | 27 / 33 / 53 |
+| 15 held-out notes, "the note about …" | 0 / 0 / 0 | 20 / 20 / 20 | 27 / 47 / 60 |
+| articles (MIRACL) | 14 / 24 / 44 | 50 / 75 / 90 | 44 / 78 / 95 |
+
+- The similarity of the best text says little about whether it is relevant: 0.85 is typical both for the right note and
+  for the best of 3,000 texts that have nothing to do with a photo request. When in doubt, images and texts therefore
+  alternate, and a bare description of a photo often comes second or third instead of first.
+- Naming the kind of file ("the photo that", "the note about") settles it. It is a preference and hides nothing.
+- 3,000 encyclopedia articles are far more distraction than most personal libraries have.
+
+## Reading documents
+
+`eval/pdf_text.py`, 24 pages of Persian PDFs made with three fonts in two sizes:
+
+| | Words read correctly | Worst page |
+|---|---|---|
+| Text layer as PDFium gives it | 37.9% | 16.7% |
+| **Text layer, lines rebuilt from the positions of the letters** | 97.4% | 81.4% |
+| OCR of the page | 100% | 100% |
+| OCR of an imitated scan (200 dpi, turned, blurred, noisy) | 100% | 100% |
+
+PDFium returns many Persian words with their letters in reverse. On a PDF of Persian Wikipedia 60% of the words agreed
+with OCR before and 96% after. Rebuilding takes about 10 ms per page and OCR about a second, so OCR is kept for pages
+without text and for files whose text layer disagrees with what the page shows. What remains wrong is mostly missing or
+extra spaces in one of the fonts.
+
+## Nearly identical images
+
+`eval/duplicates.py`. Copies count as found when the fingerprint, the image model and the text all agree:
+
+| Copy | 20 photos | 16 screenshots |
+|---|---|---|
+| Half size | 90% | 100% |
+| JPEG, quality 40 | 90% | 100% |
+| Smaller and compressed, as messengers do | 85% | 100% |
+| 15% brighter | 95% | 75% |
+| 2% cut off each side | 90% | 100% |
+| 5% cut off each side | 80% | 62% |
+
+Wrongly taken for copies: none of the 6.5 million pairs among 3,600 different photos, and none of 40 pairs of receipts
+and chats from one app that differ only in the amounts or in one message. The fingerprint alone accepts 212 and 40 of
+them. The thresholds were chosen on these same images. Comparing 30,000 images takes 2.3 s.
+
+## Categories
+
+The rules were fixed on 120 random photos of Crossmodal-3600, then 400 others were classified and every photo that got a
+category was judged by eye: people 84 of 89 right, nature 56 of 59, food 29 of 29. All 16 synthetic chats were
+recognised. How many photos were missed was not counted. The image model cannot tell a receipt from other forms, so
+receipts are recognised by their words, which has only been tried on synthetic ones.
 
 ## Speed and memory
 
@@ -93,10 +175,10 @@ that share. It was chosen on half of the photo requests; on the other half R@1 r
 | OCR, screenshot 900×420 | 438 ms | 494 ms | 264 MB |
 | OCR, screenshot 1920×1080 | 1103 ms | 1157 ms | 574 MB |
 | Query vector (q4f16) | 152 ms | 168 ms | 738 MB |
+| Text vector, 600 characters (q4f16) | 76 ms | 83 ms | 578 MB |
 | Search in 100,000 vectors | 14 ms | 38 ms | + 307 MB for the vectors |
 
-A whole search in the 170-image index took 170 ms (median) and 200 ms (95th percentile), measured while another
-benchmark was running. Loading the text model takes about 4 s, which the web app does at start.
+A whole search in the 170-image index took between 90 and 120 ms (median). Loading the models for queries takes about 6 s, which the web app does at start.
 
 A vector takes 3 KB, so 10,000 images need about 31 MB, plus their thumbnails.
 
@@ -104,6 +186,7 @@ A vector takes 3 KB, so 10,000 images need about 31 MB, plus their thumbnails.
 
 - 16 screenshot requests are few: one more or less changes a score by 6 points. The person who wrote them also knew
   the screenshots.
-- The text weight and the centring share were chosen on this small library, which the pipeline table also uses. The
+- The weights, thresholds and the centring share were chosen on this small library, which the pipeline and mixed-library
+  tables also use. Only the held-out notes were not looked at while choosing. The
   3,600-photo table was not used to choose them.
 - Nobody has yet measured a real personal library. That is the test that counts.

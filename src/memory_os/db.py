@@ -5,25 +5,58 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 
-# assets: one row per distinct image content; locations: every path that content was seen at. A moved file is
+# assets: one row per distinct file content; locations: every path that content was seen at. A moved file is
 # therefore never processed twice, and exact duplicates are simply assets with several locations.
+# parts: the text of an asset. An image has at most one part; a document has several, each from one page.
 #
-# AUTOINCREMENT: ids are never reused, so vectors held in memory cannot be taken for those of a newer image.
-SCHEMA = """
+# AUTOINCREMENT: ids are never reused, so vectors held in memory cannot be taken for those of something newer.
+PARTS = """
+CREATE TABLE parts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  asset_id INTEGER NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
+  page INTEGER,                  -- from 1; NULL where there are no pages
+  text TEXT NOT NULL
+);
+CREATE INDEX parts_asset ON parts (asset_id);
+CREATE TABLE part_vectors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  part_id INTEGER NOT NULL REFERENCES parts (id) ON DELETE CASCADE,
+  model_id TEXT NOT NULL,
+  vector BLOB NOT NULL,
+  UNIQUE (part_id, model_id)
+);
+CREATE VIRTUAL TABLE part_text USING fts5 (body, tokenize = 'unicode61');
+INSERT INTO part_text (part_text, rank) VALUES ('secure-delete', 1);
+CREATE TRIGGER parts_delete AFTER DELETE ON parts BEGIN
+  DELETE FROM part_text WHERE rowid = old.id;
+END;
+"""
+CORRECTIONS = """
+CREATE TABLE corrections (       -- what a person said about the category of a file
+  asset_id INTEGER NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
+  category TEXT NOT NULL,
+  member INTEGER NOT NULL,       -- 1: belongs to it, 0: does not
+  PRIMARY KEY (asset_id, category)
+);
+"""
+SCHEMA = (
+    """
 CREATE TABLE folders (path TEXT PRIMARY KEY);
 CREATE TABLE excluded (path TEXT PRIMARY KEY);
 CREATE TABLE assets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   sha256 TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image', 'document')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
-  error TEXT,
+  error TEXT,                    -- why it failed, or what was left out
   width INTEGER,
   height INTEGER,
+  pages INTEGER,
+  fingerprint INTEGER,           -- see search/duplicates.py
   taken_at TEXT NOT NULL,        -- local time, ISO 8601, no zone
-  date_source TEXT NOT NULL CHECK (date_source IN ('exif', 'filename', 'mtime')),
-  ocr_text TEXT NOT NULL DEFAULT ''
+  date_source TEXT NOT NULL CHECK (date_source IN ('exif', 'filename', 'mtime'))
 );
 CREATE INDEX assets_taken_at ON assets (taken_at);
 CREATE INDEX assets_status ON assets (status);
@@ -34,19 +67,33 @@ CREATE TABLE locations (
   mtime_ns INTEGER NOT NULL
 );
 CREATE INDEX locations_asset ON locations (asset_id);
-CREATE TABLE embeddings (
+CREATE TABLE embeddings (        -- what images look like
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   asset_id INTEGER NOT NULL REFERENCES assets (id) ON DELETE CASCADE,
   model_id TEXT NOT NULL,
   vector BLOB NOT NULL,
   UNIQUE (asset_id, model_id)
 );
-CREATE VIRTUAL TABLE asset_text USING fts5 (body, tokenize = 'unicode61');
-INSERT INTO asset_text (asset_text, rank) VALUES ('secure-delete', 1);
-CREATE TRIGGER assets_delete AFTER DELETE ON assets BEGIN
-  DELETE FROM asset_text WHERE rowid = old.id;
-END;
 """
+    + PARTS
+    + CORRECTIONS
+)
+MIGRATIONS = {
+    1: """
+ALTER TABLE assets ADD COLUMN kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image', 'document'));
+ALTER TABLE assets ADD COLUMN pages INTEGER;
+"""
+    + PARTS
+    + """
+INSERT INTO parts (id, asset_id, text) SELECT id, id, ocr_text FROM assets WHERE ocr_text != '';
+INSERT INTO part_text (rowid, body)
+  SELECT rowid, body FROM asset_text WHERE rowid IN (SELECT id FROM parts);
+DROP TRIGGER assets_delete;
+DROP TABLE asset_text;
+ALTER TABLE assets DROP COLUMN ocr_text;
+""",
+    2: "ALTER TABLE assets ADD COLUMN fingerprint INTEGER;" + CORRECTIONS,
+}
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -57,15 +104,38 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous = NORMAL")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA secure_delete = ON")
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version == 0:
-        conn.executescript(
-            f"BEGIN IMMEDIATE; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-        )
-    elif version != SCHEMA_VERSION:
-        conn.close()
-        raise RuntimeError(f"{path} was made by another version of Memory OS (schema {version})")
+    try:
+        _upgrade(conn, path)
+    except BaseException:
+        conn.close()  # rolls back an unfinished upgrade
+        raise
     return conn
+
+
+def _upgrade(conn: sqlite3.Connection, path: Path) -> None:
+    if conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
+        return
+    conn.execute("BEGIN IMMEDIATE")  # one step for everything, and only one program at a time
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(f"{path} was made by a newer version of Memory OS")
+    if version == 0:
+        _run(conn, SCHEMA)
+    else:
+        for step in range(version, SCHEMA_VERSION):
+            _run(conn, MIGRATIONS[step])
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    conn.execute("COMMIT")
+
+
+def _run(conn: sqlite3.Connection, script: str) -> None:
+    """Like executescript, which would commit the open transaction first."""
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
 
 
 class transaction:  # noqa: N801 - reads as a statement

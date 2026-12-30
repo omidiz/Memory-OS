@@ -4,6 +4,8 @@ const parts = new Intl.DateTimeFormat("en-US-u-ca-persian-nu-latn", { year: "num
 /** "2026-12-30" or a full local time, without the shift that Date applies to bare dates. */
 const parse = (iso: string) => new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
 export const formatDate = (iso: string) => long.format(parse(iso));
+export const MONTHS = "فروردین اردیبهشت خرداد تیر مرداد شهریور مهر آبان آذر دی بهمن اسفند".split(" ");
+export const plainNumber = (n: number) => n.toLocaleString("fa-IR", { useGrouping: false });
 export const number = (n: number) => n.toLocaleString("fa-IR");
 
 const isoDay = (d: Date) =>
@@ -36,7 +38,7 @@ export function ranges(today = new Date()): Range[] {
     ...Array.from({ length: 6 }, (_, back) => {
       const next = newYear(year - back + 1);
       return {
-        label: `سال ${(year - back).toLocaleString("fa-IR", { useGrouping: false })}`,
+        label: `سال ${plainNumber(year - back)}`,
         start: isoDay(newYear(year - back)),
         end: isoDay(new Date(next.getFullYear(), next.getMonth(), next.getDate() - 1)),
       };

@@ -17,7 +17,7 @@ from memory_os.engine import Engine, default_models
 app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
-    help="Search your images and screenshots, in Persian, on your own computer.",
+    help="Search your images, screenshots and documents, in Persian, on your own computer.",
 )
 ADD_ERRORS = {
     "not_a_folder": "this is not a folder",
@@ -45,12 +45,12 @@ def add(path: PathArg) -> None:
 
 @app.command()
 def index() -> None:
-    """Read new and changed images. Safe to interrupt: it continues where it stopped."""
+    """Read new and changed files. Safe to interrupt: it continues where it stopped."""
     engine = Engine(default_paths(), *default_models())
 
     def show(done: int, total: int) -> None:
         if total:
-            typer.echo(f"\r{done}/{total} images", nl=done == total, err=True)
+            typer.echo(f"\r{done}/{total} files", nl=done == total, err=True)
 
     try:
         report = engine.index(show)
@@ -62,28 +62,30 @@ def index() -> None:
         typer.echo(f"Could not read {path}; what was indexed there is kept", err=True)
     failed = library.counts(engine.connect())["failed"]
     if failed:
-        typer.echo(f"{failed} images could not be processed (see `memory-os status`)", err=True)
+        typer.echo(f"{failed} files could not be processed (see `memory-os status`)", err=True)
 
 
 @app.command()
 def search(query: list[str], limit: int = 10) -> None:
-    """Find images, for example: memory-os search "رسید پرداخت ماه پیش" """
+    """Find files, for example: memory-os search "رسید پرداخت ماه پیش" """
     from memory_os.search import service
 
     engine = Engine(default_paths(), *default_models())
     conn = engine.connect()
-    results = service.search(conn, engine.vectors, engine.embedder, " ".join(query), limit=limit)
+    results = service.search(conn, engine, " ".join(query), limit=limit)
     if results.query.period:
         typer.echo(
             f"Preferring {results.query.period.start} to {results.query.period.end}", err=True
         )
     for hit in results.hits:
         row = conn.execute(
-            "SELECT a.taken_at, l.path FROM assets a JOIN locations l ON l.asset_id = a.id WHERE a.id = ?",
-            (hit.asset_id,),
+            """SELECT a.taken_at, l.path, (SELECT page FROM parts WHERE id = ?) AS page
+               FROM assets a JOIN locations l ON l.asset_id = a.id WHERE a.id = ?""",
+            (hit.part_id, hit.asset_id),
         ).fetchone()
-        why = "text" if hit.by_text else "looks"
-        typer.echo(f"{row['taken_at'][:10]}  {why:5}  {row['path']}")
+        why = "text" if hit.by_text else "meaning" if hit.part_id else "looks"
+        page = f" (page {row['page']})" if row["page"] else ""
+        typer.echo(f"{row['taken_at'][:10]}  {why:7}  {row['path']}{page}")
 
 
 @app.command()
@@ -102,7 +104,7 @@ def serve(
     url = f"http://127.0.0.1:{port}/?token={token}"
     typer.echo(f"Memory OS is at {url}\nThe link is private to this run. Press Ctrl+C to stop.")
     engine.warm_up()
-    engine.index_in_background()
+    engine.watch()
     if open_browser:
         webbrowser.open(url)
     try:
@@ -120,7 +122,7 @@ def serve(
 
 @app.command()
 def status() -> None:
-    """Show the folders, the counts and the images that failed."""
+    """Show the folders, the counts and the files that failed."""
     paths, conn = _connect()
     typer.echo(f"Index: {paths.db}")
     for folder in library.folders(conn):
@@ -136,7 +138,7 @@ def status() -> None:
 def forget(path: PathArg) -> None:
     """Erase a file or folder from the index and never read it again. The file itself is kept."""
     paths, conn = _connect()
-    typer.echo(f"Forgot {library.forget_path(conn, paths, path)} images")
+    typer.echo(f"Forgot {library.forget_path(conn, paths, path)} files")
 
 
 @app.command()
@@ -151,7 +153,7 @@ def purge(yes: Annotated[bool, typer.Option("--yes", help="Do not ask")] = False
 
 @app.command()
 def download() -> None:
-    """Fetch the models now (about 0.5 GB), so that everything afterwards works offline."""
+    """Fetch the models now (about 0.7 GB), so that everything afterwards works offline."""
     for model in default_models():
         model.download()
     typer.echo("Models are ready")

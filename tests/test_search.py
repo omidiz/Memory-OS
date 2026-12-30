@@ -4,8 +4,8 @@ import pytest
 
 from memory_os import library
 from memory_os.query_dates import Period
-from memory_os.search.fusion import fuse
-from memory_os.search.service import search, similar_to
+from memory_os.search.fusion import by_rank
+from memory_os.search.service import Filter, search, similar_to
 
 TODAY = date(2026, 12, 30)
 
@@ -34,7 +34,7 @@ def names(conn, ids):
 
 
 def find(conn, engine, text, **options):
-    results = search(conn, engine.vectors, engine.embedder, text, today=TODAY, **options)
+    results = search(conn, engine, text, today=TODAY, **options)
     return names(conn, [h.asset_id for h in results.hits]), results
 
 
@@ -61,7 +61,7 @@ def test_a_period_in_the_query_prefers_but_does_not_hide(conn, engine):
 
 
 def test_the_date_filter_hides(conn, engine):
-    only = Period(date(2026, 9, 1), date(2026, 9, 1))
+    only = Filter(Period(date(2026, 9, 1), date(2026, 9, 1)))
     assert find(conn, engine, "رسید", only=only)[0] == ["2026-09-01 receipt"]
 
 
@@ -79,13 +79,13 @@ def test_similar(conn, engine):
     [neurons] = [
         r[0] for r in conn.execute("SELECT asset_id FROM locations WHERE path LIKE '%neurons%'")
     ]
-    found = names(conn, similar_to(conn, engine.vectors, neurons))
+    found = names(conn, similar_to(conn, engine, neurons))
     assert found[0] == "2024-02-01 receipt" and "2025-07-10 neurons" not in found
 
 
-def test_fusion_rewards_agreement():
-    scores = fuse([([1, 2, 3], 1.0), ([3, 4], {3: 1.0, 4: 1.0})])
-    assert max(scores, key=scores.get) == 3
+def test_ranks_become_scores():
+    scores = by_rank({7: 1.0, 3: 1.0, 5: 3.0})
+    assert scores[5] > scores[7] > scores[3]
 
 
 def test_new_and_forgotten_images_while_running(conn, engine, pictures, draw):

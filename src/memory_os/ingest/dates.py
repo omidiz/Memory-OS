@@ -1,4 +1,4 @@
-"""When was a picture taken? EXIF first, then the file name, then the file's modification time.
+"""When was a picture taken, or a document written? EXIF first, then the file name, then the file's modification time.
 
 Modification times change when files are copied, so the source is kept beside the date.
 """
@@ -22,10 +22,13 @@ _IN_NAME = re.compile(
 
 
 def taken_at(
-    path: Path, image: Image.Image, mtime: float, now: datetime | None = None
+    path: Path, image: Image.Image | None, mtime: float, now: datetime | None = None
 ) -> tuple[datetime, str]:
     now = now or datetime.now()
-    for source, value in (("exif", _from_exif(image)), ("filename", from_name(path.stem))):
+    for source, value in (
+        ("exif", _from_exif(image) if image else None),
+        ("filename", from_name(path.stem)),
+    ):
         if value and datetime(1990, 1, 1) <= value <= now + timedelta(days=1):
             return value, source
     return datetime.fromtimestamp(mtime).replace(microsecond=0), "mtime"
