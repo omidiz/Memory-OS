@@ -249,7 +249,7 @@ function Sheet({ text, label }: { text: string; label: string }) {
 
 function Tile({ item, onOpen }: { item: Item; onOpen: () => void }) {
   // Rows keep a similar height while every picture keeps its shape; extremes are cropped.
-  const ratio = Math.min(2.6, Math.max(0.5, item.width && item.height ? item.width / item.height : PAGE));
+  const ratio = Math.min(2.6, Math.max(0.5, item.width && item.height ? item.width / item.height : item.kind === "audio" ? 1.5 : PAGE));
   return (
     <li className={item.kind} style={{ "--ratio": ratio } as React.CSSProperties}>
       <button onClick={onOpen}>

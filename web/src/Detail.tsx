@@ -72,7 +72,7 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
             صفحهٔ {number(item.page)} از {number(item.pages)}
           </p>
         )}
-        {item.seconds !== null && <p>{formatTime(item.seconds)}</p>}
+        {item.seconds !== null && <p>مدت {formatTime(item.seconds)}</p>}
         {item.note && (
           <p className="error">
             {isTimed
