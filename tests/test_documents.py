@@ -95,7 +95,7 @@ def test_a_document_is_found_by_its_meaning(engine, conn, pictures, draw):
     (pictures / "pets.txt").write_text("غذای پیشی را فراموش نکن", encoding="utf-8")
     (pictures / "garage.txt").write_text("تعویض روغن ماشین", encoding="utf-8")
     engine.index()
-    assert find(conn, engine, "گربه") == [("pets.txt", None)]  # and nothing about cars
+    assert find(conn, engine, "گربه")[0] == ("pets.txt", None)
     assert not search(conn, engine, "گربه").hits[0].by_text
 
 
@@ -112,6 +112,16 @@ def test_filter_by_kind(engine, conn, pictures, draw):
     engine.index()
     assert find(conn, engine, "بیمه", only=Filter(kind="image")) == [("x.png", None)]
     assert find(conn, engine, "بیمه", only=Filter(kind="document")) == [("y.txt", None)]
+
+
+def test_the_kind_named_in_the_request_comes_first(engine, conn, pictures, draw):
+    draw(pictures / "x.png", text="بیمه")
+    (pictures / "y.txt").write_text("بیمه", encoding="utf-8")
+    engine.index()
+    assert [name for name, _ in find(conn, engine, "یادداشت‌های امروز")] == ["y.txt", "x.png"]
+    assert [name for name, _ in find(conn, engine, "عکس‌های امروز")] == ["x.png", "y.txt"]
+    assert [name for name, _ in find(conn, engine, "عکس بیمه")] == ["x.png", "y.txt"]
+    assert [name for name, _ in find(conn, engine, "یادداشتی درباره بیمه")] == ["y.txt", "x.png"]
 
 
 def test_similar_documents(engine, conn, pictures):

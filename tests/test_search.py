@@ -4,7 +4,7 @@ import pytest
 
 from memory_os import library
 from memory_os.query_dates import Period
-from memory_os.search.fusion import fuse
+from memory_os.search.fusion import by_rank
 from memory_os.search.service import Filter, search, similar_to
 
 TODAY = date(2026, 12, 30)
@@ -83,9 +83,9 @@ def test_similar(conn, engine):
     assert found[0] == "2024-02-01 receipt" and "2025-07-10 neurons" not in found
 
 
-def test_fusion_rewards_agreement():
-    scores = fuse([([1, 2, 3], 1.0), ([3, 4], {3: 1.0, 4: 1.0})])
-    assert max(scores, key=scores.get) == 3
+def test_ranks_become_scores():
+    scores = by_rank({7: 1.0, 3: 1.0, 5: 3.0})
+    assert scores[5] > scores[7] > scores[3]
 
 
 def test_new_and_forgotten_images_while_running(conn, engine, pictures, draw):

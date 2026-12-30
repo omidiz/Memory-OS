@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from memory_os.query_dates import Period
-from memory_os.search.fusion import fuse
+from memory_os.search.fusion import by_rank
 from memory_os.search.query import MIN_PREFIX, Query, matches, parse
 
 if TYPE_CHECKING:
@@ -24,10 +24,17 @@ PARTS_PER_ASSET = (
 # Text with all the query's words outranks anything that merely seems right, but one shared word means little: the
 # weight falls with the cube of the share of words found (docs/benchmarks.md has the comparison).
 TEXT_WEIGHT = 3.0
-# The nearest text is always something, even when nothing in the library is about the query. Its weight therefore
-# grows from 0 to MEANING_WEIGHT between these similarities.
-MEANING_WEIGHT = 3.0
-MEANING_RANGE = (0.86, 0.90)
+# What a text means and what an image looks like are two answers to the same question, so an asset gets the better of
+# the two, not the sum. The nearest text is always something, even when nothing in the library is about the query:
+# (similarity, weight) points, with straight lines between them. An image weighs 1, so in doubt the two kinds alternate.
+# The text inside an image needs a little more similarity, or stray words on screenshots get in among the photos.
+MEANING_WEIGHT = {
+    "document": ((0.82, 0.7), (0.85, 0.98), (0.90, 2.0)),
+    "image": ((0.83, 0.0), (0.85, 0.98), (0.90, 2.0)),
+}
+KIND_BOOST = (
+    2.0  # "the photo that ..." or "the note about ..." in the query; a preference, like the period
+)
 PERIOD_BOOST = (
     1.5  # dates of copied files are unreliable, so a date in the query lifts results but hides none
 )
@@ -75,6 +82,9 @@ def search(
     query = parse(text, today or date.today())
     if not query.description:  # only a time: everything from then, newest first
         ids = recent(conn, only, limit, query.period)
+        if query.kind:
+            first = recent(conn, Filter(only.period, only.kind or query.kind), limit, query.period)
+            ids = list(dict.fromkeys([*first, *ids]))[:limit]
         return Results(query, [Hit(i, 0.0, True) for i in ids])
 
     parts = parts_in(conn, only)
@@ -91,31 +101,39 @@ def search(
         CANDIDATES * PARTS_PER_ASSET,
     )
     meaning_parts = _best_parts(meanings, parts)
-    low, high = MEANING_RANGE
-    confidence = {
-        asset: MEANING_WEIGHT * min(1.0, max(0.0, (meanings[part] - low) / (high - low)))
-        for asset, part in meaning_parts.items()
-    }
+    images = ids_in(conn, Filter(kind="image"))
+    similar = by_rank(
+        {
+            a: _meaning_weight(meanings[p], "image" if a in images else "document")
+            for a, p in meaning_parts.items()
+        }
+    )
     looks = engine.looks.nearest(
         conn, engine.embedder.embed_text(query.description), ids_in(conn, only), CANDIDATES
     )
+    alike = by_rank(dict.fromkeys(looks, 1.0))
+    named = by_rank(coverage)
 
-    scores = fuse([(word_parts, coverage), (meaning_parts, confidence), (looks, 1.0)])
-    dated = scores.keys() & ids_in(conn, Filter(query.period)) if query.period else set()
-    for asset in dated:
-        scores[asset] *= PERIOD_BOOST
-    best = sorted((item for item in scores.items() if item[1] > 0), key=lambda item: -item[1])[
-        :limit
-    ]
+    dated = ids_in(conn, Filter(query.period)) if query.period else set()
+    preferred = ids_in(conn, Filter(kind=query.kind)) if query.kind else set()
     hits = []
-    for asset, score in best:
+    for asset in named.keys() | similar.keys() | alike.keys():
+        by_meaning, by_look = similar.get(asset, 0.0), alike.get(asset, 0.0)
+        score = named.get(asset, 0.0) + max(by_meaning, by_look)
+        score *= PERIOD_BOOST if asset in dated else 1
+        score *= KIND_BOOST if asset in preferred else 1
         part = word_parts.get(asset)
-        if part is None and confidence.get(asset):
+        if part is None and by_meaning > 0 and by_meaning >= by_look:
             part = meaning_parts[asset]
         hits.append(
             Hit(asset, score, asset in dated, part, asset in word_parts, tuple(words.get(part, ())))
         )
+    hits = sorted(hits, key=lambda hit: (-hit.score, hit.asset_id))[:limit]
     return Results(query, hits)
+
+
+def _meaning_weight(similarity: float, kind: str) -> float:
+    return float(np.interp(similarity, *zip(*MEANING_WEIGHT[kind], strict=True)))
 
 
 def similar_to(

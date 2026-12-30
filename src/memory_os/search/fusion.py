@@ -1,17 +1,12 @@
-"""Merge rankings whose scores cannot be compared (keyword match and image similarity)."""
+"""Merge rankings whose scores cannot be compared (keyword match, similarity of text, similarity of images)."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 
-K = 60  # the usual constant of Reciprocal Rank Fusion
+K = 5  # small libraries: the first few results of a ranking matter most
 
 
-def fuse(rankings: Iterable[tuple[Iterable[int], Mapping[int, float] | float]]) -> dict[int, float]:
-    """Reciprocal Rank Fusion. Each ranking is (ids best first, weight), the weight one number or one per id."""
-    scores: dict[int, float] = {}
-    for ids, weight in rankings:
-        for rank, id_ in enumerate(ids, 1):
-            w = weight if isinstance(weight, (int, float)) else weight[id_]
-            scores[id_] = scores.get(id_, 0.0) + w / (K + rank)
-    return scores
+def by_rank(weights: Mapping[int, float]) -> dict[int, float]:
+    """Reciprocal Rank Fusion: ids, best first, with a weight each -> scores that can be added or compared."""
+    return {id_: weight / (K + rank) for rank, (id_, weight) in enumerate(weights.items(), 1)}

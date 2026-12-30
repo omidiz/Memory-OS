@@ -5,6 +5,7 @@ import { Detail } from "./Detail";
 import { Folders } from "./Folders";
 
 const TYPING_PAUSE = 350;
+const KIND_NAMES = { "": "فایل‌ها", image: "تصویرها", document: "سندها" };
 const KINDS = [
   ["", "همه چیز"],
   ["image", "تصویرها"],
@@ -100,13 +101,11 @@ export function App() {
                 <button onClick={() => setLike(null)}>بازگشت به جست‌وجو</button>
               </>
             ) : (
-              results?.period && (
+              results &&
+              (results.period || results.kind) && (
                 <span>
-                  فایل‌های{" "}
-                  {results.period.start === results.period.end
-                    ? formatDate(results.period.start)
-                    : `${formatDate(results.period.start)} تا ${formatDate(results.period.end)}`}{" "}
-                  بالاتر می‌آیند
+                  {KIND_NAMES[results.kind ?? ""]}
+                  {results.period && `ی ${formatPeriod(results.period)}`} بالاتر می‌آیند
                 </span>
               )
             )}
@@ -173,6 +172,9 @@ export function App() {
     </>
   );
 }
+
+const formatPeriod = ({ start, end }: { start: string; end: string }) =>
+  start === end ? formatDate(start) : `${formatDate(start)} تا ${formatDate(end)}`;
 
 const PAGE = 1 / Math.SQRT2; // the shape of A4
 

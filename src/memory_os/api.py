@@ -131,12 +131,14 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
         if not q.strip():
             return {
                 "period": None,
+                "kind": None,
                 "items": [card(conn, i) for i in service.recent(conn, only, limit)],
             }
         results = service.search(conn, engine, q, only=only, limit=limit)
         period = results.query.period
         return {
             "period": {"start": period.start, "end": period.end} if period else None,
+            "kind": results.query.kind,
             "items": [
                 {
                     **item,
@@ -152,7 +154,7 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
     def similar(conn: Conn, asset_id: int) -> dict:
         sha_of(conn, asset_id)
         ids = service.similar_to(conn, engine, asset_id)
-        return {"period": None, "items": [card(conn, i) for i in ids]}
+        return {"period": None, "kind": None, "items": [card(conn, i) for i in ids]}
 
     @app.get("/api/assets/{asset_id}/thumb")
     def thumb(conn: Conn, asset_id: int) -> FileResponse:

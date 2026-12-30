@@ -15,7 +15,11 @@ export type Item = {
   snippet?: [text: string, match: boolean][];
   in_period?: boolean;
 };
-export type Results = { period: { start: string; end: string } | null; items: Item[] };
+export type Results = {
+  period: { start: string; end: string } | null;
+  kind: "image" | "document" | null;
+  items: Item[];
+};
 export type Status = {
   folders: string[];
   counts: { pending: number; done: number; failed: number };

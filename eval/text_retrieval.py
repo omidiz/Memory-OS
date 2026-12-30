@@ -20,7 +20,7 @@ import numpy as np
 from huggingface_hub import hf_hub_download
 
 from memory_os.models.e5 import E5Embedder
-from memory_os.search.fusion import fuse
+from memory_os.search.fusion import by_rank
 from memory_os.search.query import _STOP, MIN_PREFIX, matches
 from memory_os.text_fa import tokens
 
@@ -134,23 +134,15 @@ def main() -> None:
             near.append(np.argsort(-(matrix @ vector))[:200].tolist())
         speed += f"{np.median(times):.0f} ms per question, {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024} MB peak"
         report(f"{model.model_id}", near, right, speed)
-        for power, weight in ((3, 3.0), (3, 1.0), (1, 1.0)):
-            mixed = []
-            for ids, order, (_, share) in zip(near, by_words, keywords, strict=True):
-                scores = fuse(
-                    [(order, {i: weight * s**power for i, s in share.items()}), (ids, 1.0)]
-                )
-                mixed.append(sorted(scores, key=lambda i, s=scores: -s[i]))
-            report(f"  + words, {weight:g} x share^{power}", mixed, right)
-        plain = fuse  # equal weights, BM25 order: the textbook hybrid
-        report(
-            "  + BM25, equal weights",
-            [
-                sorted(s := plain([(k, 1.0), (n, 1.0)]), key=lambda i, s=s: -s[i])
-                for (k, _), n in zip(keywords, near, strict=True)
-            ],
-            right,
-        )
+        mixed = []
+        for ids, order, (_, share) in zip(near, by_words, keywords, strict=True):
+            named, similar = (
+                by_rank({i: 3 * share[i] ** 3 for i in order}),
+                by_rank(dict.fromkeys(ids, 1.0)),
+            )
+            scores = {i: named.get(i, 0) + similar.get(i, 0) for i in named.keys() | similar.keys()}
+            mixed.append(sorted(scores, key=lambda i, s=scores: -s[i]))
+        report("  + words, as in the app", mixed, right)
 
 
 if __name__ == "__main__":

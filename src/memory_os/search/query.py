@@ -19,12 +19,18 @@ _FRAME = {
     fold(w)
     for w in """
     اون آن این یه یک همون همان که رو را بود بودم بوده بودش هست است توش داخلش توی درباره دربارهٔ درباره‌ی راجع راجب مورد
-    عکس عکسی عکسو عکسم عکس‌های عکسای تصویر تصویری تصویرو تصاویر اسکرین‌شات اسکرین‌شاتی اسکرینشات اسکرینشاتی
-    فایل فایلی سند سندی ذخیره کرده کردم گرفته گرفتم دیده دیدم داشتم پیدا پیداش کن کنی بگرد دنبال نشون نشان بده لطفا لطفاً
+    عکس عکسی عکسو عکسم عکس‌های عکسای تصویرهای تصویر تصویری تصویرو تصاویر اسکرین‌شات اسکرین‌شاتی اسکرینشات اسکرینشاتی
+    فایل فایلی سندی سندها سندهای یادداشتی یادداشت‌ها یادداشت‌های متنی pdf پی‌دی‌اف ذخیره کرده کردم گرفته گرفتم دیده دیدم داشتم پیدا پیداش کن کنی بگرد دنبال نشون نشان بده لطفا لطفاً
     برام برایم من می‌خوام می‌خواهم موضوعش
     the a an that this photo picture image screenshot of i saved took saw about find show me please was where
     """.split()
 }
+_KINDS = {
+    "image": """عکس عکسی عکسو عکسم عکس‌های عکسای تصویر تصویری تصویرو تصاویر تصویرهای اسکرین‌شات اسکرین‌شاتی اسکرینشات اسکرینشاتی
+        photo picture image screenshot""",
+    "document": "سند سندی سندها سندهای یادداشت یادداشتی یادداشتم یادداشت‌ها یادداشت‌های متن متنی نوشته جزوه pdf پی‌دی‌اف document note",
+}
+_KIND_OF = {fold(word): kind for kind, words in _KINDS.items() for word in words.split()}
 # Too common to mean anything as keywords, but kept for the image model, which reads the sentence.
 _STOP = _FRAME | {
     fold(w)
@@ -44,11 +50,14 @@ class Query:
     description: str  # for the image model
     keywords: list[str]  # folded, for the text in images
     period: Period | None
+    kind: str | None = None  # "image" or "document", if the request names one
 
 
 def parse(text: str, today: date) -> Query:
     period, rest = extract_period(text, today)
-    words = [w for w in _WORD.findall(rest) if fold(w) not in _FRAME]
+    words = _WORD.findall(rest)
+    kinds = {_KIND_OF[fold(w)] for w in words if fold(w) in _KIND_OF}
+    words = [w for w in words if fold(w) not in _FRAME]
     while words and fold(words[0]) in _LINK:  # left over where the frame was cut off
         words.pop(0)
     while words and fold(words[-1]) in _LINK:
@@ -57,7 +66,7 @@ def parse(text: str, today: date) -> Query:
     if not description and period is None:
         description = text.strip()  # nothing but frame words: take them literally
     keywords = [t for t in dict.fromkeys(tokens(description)) if t not in _STOP]
-    return Query(description, keywords, period)
+    return Query(description, keywords, period, kinds.pop() if len(kinds) == 1 else None)
 
 
 def matches(word: str, keyword: str) -> bool:
