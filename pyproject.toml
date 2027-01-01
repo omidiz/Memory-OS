@@ -18,6 +18,7 @@ dependencies = [
   "huggingface-hub>=0.26",
   "jdatetime>=5",
   "ketab-ocr==1.8.1",
+  "mcp>=2.4,<3",
   "numpy>=1.26",
   "onnxruntime>=1.20",
   "pillow>=10.4",

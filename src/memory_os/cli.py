@@ -124,6 +124,17 @@ def serve(
 
 
 @app.command()
+def mcp() -> None:
+    """Let an AI assistant search your index (Model Context Protocol, over stdin and stdout). The assistant starts this
+    itself. What it reads is sent to wherever the assistant runs."""
+    from memory_os.mcp_server import create_server
+
+    engine = Engine(default_paths(), *default_models())
+    engine.warm_up()
+    create_server(engine).run()
+
+
+@app.command()
 def status() -> None:
     """Show the folders, the counts and the files that failed."""
     paths, conn = _connect()

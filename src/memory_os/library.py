@@ -88,6 +88,38 @@ def purge(paths: Paths) -> None:
     shutil.rmtree(paths.thumbs, ignore_errors=True)
 
 
+def describe(conn: sqlite3.Connection, asset_id: int, part_id: int | None = None) -> dict | None:
+    """What people are shown of a file. ``part_id`` is the text to show; without it, the first of the file, but for
+    videos the first that is said."""
+    row = conn.execute(
+        """SELECT a.id, a.kind, a.width, a.height, a.pages, a.taken_at, a.date_source, a.error AS note,
+                  a.seconds, p.page, coalesce(p.text, '') AS text
+           FROM assets a LEFT JOIN parts p
+             ON p.id = coalesce(?, (SELECT id FROM parts WHERE asset_id = a.id ORDER BY spoken DESC, id LIMIT 1))
+           WHERE a.id = ?""",
+        (part_id, asset_id),
+    ).fetchone()
+    found = [
+        r["path"]
+        for r in conn.execute(
+            "SELECT path FROM locations WHERE asset_id = ? ORDER BY path", (asset_id,)
+        )
+    ]
+    if row is None or not found:  # forgotten a moment ago
+        return None
+    return {**dict(row), "name": Path(found[0]).name, "paths": found}
+
+
+def file_of(conn: sqlite3.Connection, asset_id: int) -> Path | None:
+    """One of the places where the file still is."""
+    for row in conn.execute(
+        "SELECT path FROM locations WHERE asset_id = ?", (asset_id,)
+    ).fetchall():
+        if Path(row["path"]).is_file():
+            return Path(row["path"])
+    return None
+
+
 def counts(conn: sqlite3.Connection) -> dict[str, int]:
     result = {"pending": 0, "done": 0, "failed": 0}
     result.update(

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from memory_os import library
 from memory_os.config import Paths, worker_threads
 from memory_os.db import transaction
 from memory_os.ingest import chunks, documents, media
@@ -442,16 +443,19 @@ class _MediaReader:
 
 
 def _file_of(conn: sqlite3.Connection, asset_id: int) -> Path:
-    for row in conn.execute(
-        "SELECT path FROM locations WHERE asset_id = ?", (asset_id,)
-    ).fetchall():
-        if Path(row["path"]).is_file():
-            return Path(row["path"])
-    raise FileNotFoundError(asset_id)
+    path = library.file_of(conn, asset_id)
+    if path is None:
+        raise FileNotFoundError(asset_id)
+    return path
 
 
 def _open_image(conn: sqlite3.Connection, asset_id: int) -> Image.Image:
-    with Image.open(_file_of(conn, asset_id)) as image:
+    return open_image(_file_of(conn, asset_id))
+
+
+def open_image(path: Path) -> Image.Image:
+    """Upright and without transparency."""
+    with Image.open(path) as image:
         upright = ImageOps.exif_transpose(image)
         if upright.mode in ("RGBA", "LA", "P", "PA"):  # transparent parts become white, not black
             rgba = upright.convert("RGBA")

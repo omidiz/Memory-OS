@@ -101,11 +101,8 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
 
     def file_of(conn: sqlite3.Connection, asset_id: int) -> Path:
         """Only files in the index can be opened: the caller names an id, never a path."""
-        for row in conn.execute(
-            "SELECT path FROM locations WHERE asset_id = ?", (asset_id,)
-        ).fetchall():
-            if Path(row["path"]).is_file():
-                return Path(row["path"])
+        if path := library.file_of(conn, asset_id):
+            return path
         raise HTTPException(404, "The file is no longer there")
 
     def chosen(
@@ -124,23 +121,10 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
     Chosen = Annotated[service.Filter, Depends(chosen)]
 
     def card(conn: sqlite3.Connection, asset_id: int, part_id: int | None = None) -> dict:
-        """``part_id`` is the text to show; without it, the first of the file, but for videos the first that is said."""
-        row = conn.execute(
-            """SELECT a.id, a.kind, a.width, a.height, a.pages, a.taken_at, a.date_source, a.error AS note,
-                      a.seconds, p.page, coalesce(p.text, '') AS text
-               FROM assets a LEFT JOIN parts p
-                 ON p.id = coalesce(?, (SELECT id FROM parts WHERE asset_id = a.id ORDER BY spoken DESC, id LIMIT 1))
-               WHERE a.id = ?""",
-            (part_id, asset_id),
-        ).fetchone()
-        paths = [
-            r["path"]
-            for r in conn.execute(
-                "SELECT path FROM locations WHERE asset_id = ? ORDER BY path", (asset_id,)
-            )
-        ]
-        thumb = engine.paths.thumb(sha_of(conn, asset_id)).is_file()
-        return {**dict(row), "name": Path(paths[0]).name, "paths": paths, "thumb": thumb}
+        item = library.describe(conn, asset_id, part_id)
+        if item is None:
+            raise HTTPException(404)
+        return {**item, "thumb": engine.paths.thumb(sha_of(conn, asset_id)).is_file()}
 
     @app.get("/api/search")
     def search(
