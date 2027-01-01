@@ -1,11 +1,14 @@
+import io
 import shutil
 import time
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from memory_os.api import create_app
+from test_media import SIZE, film
 
 BASE = "http://127.0.0.1:8765"
 OURS = {"origin": BASE}
@@ -40,6 +43,8 @@ def test_nothing_without_the_token(client):
         "/api/search?q=x",
         "/api/assets/1/file",
         "/api/assets/1/pages/1",
+        "/api/assets/1/frame?time=0",
+        "/api/assets/1/moments",
     ):
         assert client.get(path).status_code == 401
     client.cookies.set("memory_os_8765", "wrong")
@@ -169,3 +174,39 @@ def test_more_results(signed_in):
         first, second = page(q=q), page(q=q, offset=1)
         assert len(first) == len(second) == 1 and first != second
         assert page(q=q, offset=2) == []
+
+
+def test_videos_play_from_the_moment_that_was_found(signed_in, engine, pictures):
+    film(pictures / "trip.mkv", [("قرمز", 4), ("آبی", 4)], sound=8)
+    engine.ocr.texts[SIZE] = "شیراز"
+    engine.speech.sentences = [(1, 2, "سلام"), (6, 7, "خداحافظ")]
+    engine.index()
+    [item] = signed_in.get("/api/search", params={"q": "خداحافظ", "kind": "video"}).json()["items"]
+    assert (item["kind"], round(item["time"]), round(item["seconds"])) == ("video", 6, 8)
+    assert ["خداحافظ", True] in item["snippet"]
+
+    url = f"/api/assets/{item['id']}"
+    moments = signed_in.get(f"{url}/moments").json()
+    assert [round(t) for t in moments["scenes"]] == [0, 4]
+    assert [(line["text"], line["spoken"]) for line in moments["lines"]] == [
+        ("شیراز", False),
+        ("سلام", True),
+        ("خداحافظ", True),
+    ]
+
+    whole = (pictures / "trip.mkv").read_bytes()
+    part = signed_in.get(f"{url}/file", headers={"range": "bytes=100-199"})
+    assert (part.status_code, part.content) == (206, whole[100:200])
+    assert part.headers["content-type"] == "video/webm"
+
+    def colour(time):
+        response = signed_in.get(f"{url}/frame", params={"time": time})
+        assert response.headers["cache-control"] == "no-store"
+        return Image.open(io.BytesIO(response.content)).convert("RGB").getpixel((50, 50))
+
+    assert colour(1)[0] > 150 > colour(5)[0]
+    assert signed_in.get(f"{url}/frame", params={"time": -1}).status_code == 422
+    picture = signed_in.get("/api/search", params={"kind": "image"}).json()["items"][0]
+    assert signed_in.get(f"/api/assets/{picture['id']}/frame?time=0").status_code == 404
+    (pictures / "trip.mkv").write_bytes(b"damaged since")
+    assert signed_in.get(f"{url}/frame", params={"time": 1}).status_code == 422

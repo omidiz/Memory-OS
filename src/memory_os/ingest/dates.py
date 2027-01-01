@@ -22,11 +22,16 @@ _IN_NAME = re.compile(
 
 
 def taken_at(
-    path: Path, image: Image.Image | None, mtime: float, now: datetime | None = None
+    path: Path,
+    image: Image.Image | None,
+    mtime: float,
+    now: datetime | None = None,
+    recorded: datetime | None = None,
 ) -> tuple[datetime, str]:
+    """``recorded`` is the date inside a video; for a picture it is read from the EXIF data."""
     now = now or datetime.now()
     for source, value in (
-        ("exif", _from_exif(image) if image else None),
+        ("exif", _from_exif(image) if image else recorded),
         ("filename", from_name(path.stem)),
     ):
         if value and datetime(1990, 1, 1) <= value <= now + timedelta(days=1):

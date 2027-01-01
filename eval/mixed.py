@@ -25,6 +25,7 @@ from memory_os.engine import Engine
 from memory_os.models.e5 import E5Embedder
 from memory_os.models.ocr import KetabOcr
 from memory_os.models.siglip import SiglipEmbedder
+from memory_os.models.whisper import WhisperEngine
 from memory_os.search import service
 from memory_os.text_fa import tokens
 from notes import HELD_OUT, TUNING
@@ -66,7 +67,9 @@ def main() -> None:
     home.mkdir()
     shutil.copy2(LIBRARY / "home" / "index.db", home)
     text_model = E5Embedder(precision=args.precision, threads=2)
-    engine = Engine(Paths(home), SiglipEmbedder(threads=2), KetabOcr(2), text_model)
+    engine = Engine(
+        Paths(home), SiglipEmbedder(threads=2), KetabOcr(2), text_model, WhisperEngine()
+    )
     conn = engine.connect()
     passages, questions = load_notes(args.questions, args.extra)
     everyday = [*TUNING, *HELD_OUT]

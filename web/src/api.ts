@@ -1,12 +1,15 @@
+export type Kind = "image" | "document" | "video" | "audio";
 export type Item = {
   id: number;
   name: string;
   paths: string[];
-  kind: "image" | "document";
+  kind: Kind;
   width: number | null;
   height: number | null;
   pages: number | null;
   page: number | null;
+  seconds: number | null;
+  time?: number | null; // the moment that was found
   thumb: boolean;
   note: string | null;
   taken_at: string;
@@ -17,9 +20,10 @@ export type Item = {
 };
 export type Results = {
   period: { start: string; end: string } | null;
-  kind: "image" | "document" | null;
+  kind: Kind | null;
   items: Item[];
 };
+export type Moments = { scenes: number[]; lines: { time: number; text: string; spoken: boolean }[] };
 export type Copy = Item & { size: number };
 export type Month = { year: number; month: number; start: string; end: string; count: number };
 export type Filters = { start: string; end: string; kind: string; category: string };
@@ -63,6 +67,7 @@ export const api = {
   correct: (id: number, category: string, member: boolean) =>
     call<void>(`/api/assets/${id}/categories/${category}?member=${member}`, { method: "PUT" }),
   similar: (id: number, signal: AbortSignal) => call<Results>(`/api/assets/${id}/similar`, { signal }),
+  moments: (id: number) => call<Moments>(`/api/assets/${id}/moments`),
   status: () => call<Status>("/api/status"),
   reveal: (id: number) => call<void>(`/api/assets/${id}/reveal`, { method: "POST" }),
   forget: (id: number) => call<void>(`/api/assets/${id}`, { method: "DELETE" }),

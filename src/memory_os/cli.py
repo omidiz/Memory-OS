@@ -17,7 +17,7 @@ from memory_os.engine import Engine, default_models
 app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
-    help="Search your images, screenshots and documents, in Persian, on your own computer.",
+    help="Search your images, documents, videos and recordings, in Persian, on your own computer.",
 )
 ADD_ERRORS = {
     "not_a_folder": "this is not a folder",
@@ -48,9 +48,9 @@ def index() -> None:
     """Read new and changed files. Safe to interrupt: it continues where it stopped."""
     engine = Engine(default_paths(), *default_models())
 
-    def show(done: int, total: int) -> None:
+    def show(done: float, total: int) -> None:
         if total:
-            typer.echo(f"\r{done}/{total} files", nl=done == total, err=True)
+            typer.echo(f"\r{done:.1f}/{total} files", nl=done == total, err=True)
 
     try:
         report = engine.index(show)
@@ -85,7 +85,10 @@ def search(query: list[str], limit: int = 10) -> None:
         ).fetchone()
         why = "text" if hit.by_text else "meaning" if hit.part_id else "looks"
         page = f" (page {row['page']})" if row["page"] else ""
-        typer.echo(f"{row['taken_at'][:10]}  {why:7}  {row['path']}{page}")
+        time = (
+            f" (at {int(hit.time) // 60}:{int(hit.time) % 60:02})" if hit.time is not None else ""
+        )
+        typer.echo(f"{row['taken_at'][:10]}  {why:7}  {row['path']}{page}{time}")
 
 
 @app.command()
@@ -153,7 +156,7 @@ def purge(yes: Annotated[bool, typer.Option("--yes", help="Do not ask")] = False
 
 @app.command()
 def download() -> None:
-    """Fetch the models now (about 0.7 GB), so that everything afterwards works offline."""
+    """Fetch the models now (about 1.5 GB), so that everything afterwards works offline."""
     for model in default_models():
         model.download()
     typer.echo("Models are ready")

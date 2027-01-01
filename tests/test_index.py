@@ -80,6 +80,7 @@ def test_an_interrupted_run_continues(engine, conn, pictures, draw):
         engine.embedder,
         engine.ocr,
         engine.text_embedder,
+        engine.speech,
         should_stop=lambda: next(calls),
     )
     assert library.counts(conn) == {"pending": 3, "done": 2, "failed": 0}

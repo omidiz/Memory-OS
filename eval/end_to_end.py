@@ -22,6 +22,7 @@ from memory_os.engine import Engine
 from memory_os.models.e5 import E5Embedder
 from memory_os.models.ocr import KetabOcr
 from memory_os.models.siglip import CENTRE, SiglipEmbedder
+from memory_os.models.whisper import WhisperEngine
 from memory_os.search import service
 from retrieval import DATA as PHOTOS
 from retrieval import fetch, load
@@ -70,6 +71,7 @@ def main() -> None:
         SiglipEmbedder(threads=args.threads, centre=args.centre),
         KetabOcr(args.threads),
         E5Embedder(threads=args.threads),
+        WhisperEngine(threads=args.threads),
     )
     conn = engine.connect()
     library.add_folder(conn, engine.paths, files)

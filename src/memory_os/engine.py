@@ -13,38 +13,51 @@ from memory_os.config import Paths, worker_threads
 from memory_os.ingest.scanner import ScanReport, scan
 from memory_os.ingest.watcher import Watcher
 from memory_os.ingest.worker import process_pending
-from memory_os.models.base import ImageEmbedder, OcrEngine, TextEmbedder
+from memory_os.models.base import ImageEmbedder, OcrEngine, SpeechEngine, TextEmbedder
 from memory_os.search.categories import Categories
 from memory_os.search.vectors import VectorIndex
 
 
-def default_models() -> tuple[ImageEmbedder, OcrEngine, TextEmbedder]:
+def default_models() -> tuple[ImageEmbedder, OcrEngine, TextEmbedder, SpeechEngine]:
     from memory_os.models.e5 import E5Embedder
     from memory_os.models.ocr import KetabOcr  # imported late: `memory-os --help` should be instant
     from memory_os.models.siglip import SiglipEmbedder
+    from memory_os.models.whisper import WhisperEngine
 
     threads = worker_threads()
-    return SiglipEmbedder(threads=threads), KetabOcr(threads=threads), E5Embedder(threads=threads)
+    return (
+        SiglipEmbedder(threads=threads),
+        KetabOcr(threads=threads),
+        E5Embedder(threads=threads),
+        WhisperEngine(threads=threads),
+    )
 
 
 @dataclass
 class Progress:
     running: bool = False
-    done: int = 0
+    done: float = 0  # a long video counts bit by bit
     total: int = 0
     error: str | None = None
 
 
 class Engine:
     def __init__(
-        self, paths: Paths, embedder: ImageEmbedder, ocr: OcrEngine, text_embedder: TextEmbedder
+        self,
+        paths: Paths,
+        embedder: ImageEmbedder,
+        ocr: OcrEngine,
+        text_embedder: TextEmbedder,
+        speech: SpeechEngine,
     ):
         paths.create()
         self.paths = paths
         self.embedder = embedder
         self.ocr = ocr
         self.text_embedder = text_embedder
+        self.speech = speech
         self.looks = VectorIndex(embedder.model_id)
+        self.scenes = VectorIndex(embedder.model_id, "scenes", "id")
         self.meanings = VectorIndex(text_embedder.model_id, "part_vectors", "part_id")
         self.categories = Categories(embedder)
         self.progress = Progress()
@@ -58,7 +71,7 @@ class Engine:
         return db.connect(self.paths.db)
 
     def index(
-        self, on_progress: Callable[[int, int], None] = lambda done, total: None
+        self, on_progress: Callable[[float, int], None] = lambda done, total: None
     ) -> ScanReport:
         conn = self.connect()
         try:
@@ -71,8 +84,10 @@ class Engine:
                 self.embedder,
                 self.ocr,
                 self.text_embedder,
+                self.speech,
                 on_progress,
                 self._stop.is_set,
+                lambda: self._again,
             )
             return report
         finally:
@@ -106,7 +121,7 @@ class Engine:
             self._thread.start()
 
     def _run(self) -> None:
-        def report(done: int, total: int) -> None:
+        def report(done: float, total: int) -> None:
             self.progress.done, self.progress.total = done, total
 
         while True:
@@ -117,6 +132,7 @@ class Engine:
             with self._lock:
                 if not self._again or self._stop.is_set():
                     self.progress.running = False
+                    self.speech.release()
                     return
                 self._again = False
 
