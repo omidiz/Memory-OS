@@ -1,0 +1,24 @@
+# Pushing a tag such as v0.2.0 makes a draft release. Nothing is public until a person publishes the draft.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: The tag is the version
+        run: test "$GITHUB_REF_NAME" = "v$(uv version --short)"
+      - run: npm ci && npm run build
+        working-directory: web
+      - run: uv run --no-project python install/build.py "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes dist/*.whl dist/constraints.txt dist/install.sh dist/install.ps1
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -28,13 +28,44 @@ jobs:
           node-version: 22
       - run: npm ci && npm run build
         working-directory: web
-      - run: uv build --wheel
+      # Where the install job below serves it
+      - run: uv run --no-project python install/build.py http://127.0.0.1:8911
       - name: The wheel contains the web app
         run: unzip -l dist/*.whl | grep static/index.html
       - uses: actions/upload-artifact@v4
         with:
-          name: wheel
-          path: dist/*.whl
+          name: release
+          path: dist/
+  install:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      # No setup-uv here: a person who installs it has no uv either.
+      - name: Install it like a person would
+        if: runner.os != 'Windows'
+        run: |
+          python3 -m http.server 8911 --bind 127.0.0.1 --directory release &
+          sleep 2
+          curl -LsSf http://127.0.0.1:8911/install.sh | sh
+      - name: Install it like a person would (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Start-Process python -ArgumentList "-m http.server 8911 --bind 127.0.0.1 --directory release"
+          Start-Sleep 3
+          powershell -ExecutionPolicy ByPass -c "irm http://127.0.0.1:8911/install.ps1 | iex"
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Start it from the menu and stop it
+        run: python install/check.py
   docker:
     runs-on: ubuntu-latest
     steps:
