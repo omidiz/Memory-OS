@@ -33,6 +33,9 @@ dependencies = [
 [project.scripts]
 memory-os = "memory_os.cli:app"
 
+[project.gui-scripts]
+memory-os-app = "memory_os.desktop:launch"
+
 [dependency-groups]
 dev = ["httpx>=0.27", "pytest>=8", "ruff>=0.8"]
 eval = ["playwright>=1.48", "psutil>=6", "pyarrow>=18"]

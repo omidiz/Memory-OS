@@ -24,6 +24,7 @@ _FRAME = {
     برام برایم من می‌خوام می‌خواهم موضوعش
     ویدئو ویدیو ویدئویی ویدیویی ویدئوی ویدیوی ویدئوها ویدیوها ویدئوهای ویدیوهای فیلمی فیلمو کلیپی video
     ویس ویسی ویسو صوتی حرف میزد می‌زد میزدن می‌زدن می‌زدیم می‌گفت میگفت می‌گفتن می‌گفتند صحبت می‌کرد میکرد می‌کردن می‌کردند
+    سایتی وبسایتی وب‌سایتی وبسایت وب‌سایت صفحه‌ای لینکی لینکش website webpage
     the a an that this photo picture image screenshot of i saved took saw about find show me please was where
     """.split()
 }
@@ -33,9 +34,19 @@ _KINDS = {
     "document": "سند سندی سندها سندهای یادداشت یادداشتی یادداشتم یادداشت‌ها یادداشت‌های متن متنی نوشته جزوه pdf پی‌دی‌اف document note",
     "video": "ویدئو ویدیو ویدئویی ویدیویی ویدئوی ویدیوی ویدئوها ویدیوها ویدئوهای ویدیوهای فیلمی فیلمو کلیپی video",
     "audio": "ویس ویسی ویسو صوتی",
+    "page": "سایتی وبسایتی وب‌سایتی وبسایت وب‌سایت صفحه‌ای لینکی لینکش website webpage",
 }
 # These say what is looked for only at the beginning: "فیلم تولد", but not "بلیت فیلم".
-_LEADING = {fold("فیلم"): "video", fold("کلیپ"): "video", fold("پادکست"): "audio"}
+_LEADING = {
+    fold(word): kind
+    for word, kind in {
+        "فیلم": "video",
+        "کلیپ": "video",
+        "پادکست": "audio",
+        "سایت": "page",
+        "لینک": "page",
+    }.items()
+}
 _KIND_OF = {fold(word): kind for kind, words in _KINDS.items() for word in words.split()}
 # Too common to mean anything as keywords, but kept for the image model, which reads the sentence.
 _STOP = _FRAME | {
@@ -56,7 +67,9 @@ class Query:
     description: str  # for the image model
     keywords: list[str]  # folded, for the text in images
     period: Period | None
-    kind: str | None = None  # "image", "document", "video" or "audio", if the request names one
+    kind: str | None = (
+        None  # "image", "document", "video", "audio" or "page", if the request names one
+    )
 
 
 def parse(text: str, today: date) -> Query:

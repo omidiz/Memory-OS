@@ -4,10 +4,12 @@ import { formatDate, formatTime, number } from "./dates";
 import { Dialog } from "./Dialog";
 import { Player, Scenes, type Seek, Transcript, useMoments } from "./Player";
 
-const SIMILAR = { image: "تصویرهای شبیه این", document: "سندهای شبیه این", video: "ویدئوهای شبیه این", audio: "صداهای شبیه این" };
-const SOURCE = { exif: "تاریخ عکس‌برداری یا ضبط", filename: "تاریخ در نام فایل", mtime: "تاریخ آخرین تغییر فایل" };
+const SIMILAR = { image: "تصویرهای شبیه این", document: "سندهای شبیه این", video: "ویدئوهای شبیه این", audio: "صداهای شبیه این", page: "صفحه‌های شبیه این" };
+const SOURCE = { exif: "تاریخ عکس‌برداری یا ضبط", filename: "تاریخ در نام فایل", mtime: "تاریخ آخرین تغییر فایل", visit: "آخرین بازدید" };
 
-type Props = { item: Item; onClose: () => void; onForget: () => Promise<void>; onSimilar: () => void };
+export const siteOf = (url: string) => new URL(url).hostname.replace(/^www\./, "");
+
+type Props = { item: Item; onClose: () => void; onForget: (site?: string) => Promise<void>; onSimilar: () => void };
 
 export function Detail({ item, onClose, onForget, onSimilar }: Props) {
   const [message, setMessage] = useState("");
@@ -29,6 +31,7 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
   };
 
   const isDocument = item.kind === "document";
+  const isPage = item.kind === "page";
   const isTimed = item.kind === "video" || item.kind === "audio";
   const moments = useMoments(item);
   const [time, setTime] = useState(item.time ?? 0);
@@ -40,8 +43,8 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
   const file = `/api/assets/${item.id}/file${item.page ? `#page=${item.page}` : ""}`;
 
   return (
-    <Dialog label={item.name} onClose={onClose} className="detail">
-      {isTimed ? (
+    <Dialog label={item.name} onClose={onClose} className={isPage ? "detail alone" : "detail"}>
+      {isPage ? null : isTimed ? (
         <div className={`picture ${item.kind}`}>
           <Player item={item} onTime={setTime} seek={seek} />
         </div>
@@ -64,6 +67,7 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
           <bdi>{item.name}</bdi>
         </h2>
         <p title={SOURCE[item.date_source]}>
+          {isPage && `${SOURCE.visit}: `}
           {formatDate(item.taken_at)}
           {item.date_source === "mtime" && <small> بر اساس {SOURCE.mtime}</small>}
         </p>
@@ -81,11 +85,17 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
           </p>
         )}
         <div className="actions">
-          <button className="primary" onClick={() => attempt(api.reveal(item.id))}>
-            نمایش در پوشه
-          </button>
+          {isPage ? (
+            <a className="button primary" href={item.paths[0]} target="_blank" rel="noreferrer">
+              باز کردن صفحه
+            </a>
+          ) : (
+            <button className="primary" onClick={() => attempt(api.reveal(item.id))}>
+              نمایش در پوشه
+            </button>
+          )}
           <button onClick={onSimilar}>{SIMILAR[item.kind]}</button>
-          {item.text && (
+          {item.text && !isPage && (
             <button onClick={() => attempt(navigator.clipboard.writeText(moments ? moments.lines.map((l) => l.text).join("\n") : item.text), "متن کپی شد")}>کپی متن</button>
           )}
         </div>
@@ -94,13 +104,13 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
         </p>
         {moments && <Scenes item={item} moments={moments} time={time} onSeek={go} />}
         {moments && <Transcript item={item} moments={moments} time={time} onSeek={go} />}
-        {!isTimed && item.text && (item.page || !isDocument) && (
+        {!isTimed && !isPage && item.text && (item.page || !isDocument) && (
           <section>
             <h3>{isDocument ? "بخش پیداشده" : "متن داخل تصویر"}</h3>
             <Lines text={item.text} />
           </section>
         )}
-        {!isTimed && (
+        {!isTimed && !isPage && (
           <section>
             <h3>دسته</h3>
             <div className="categories">
@@ -113,7 +123,7 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
           </section>
         )}
         <section>
-          <h3>{item.paths.length > 1 ? `${item.paths.length.toLocaleString("fa-IR")} نسخهٔ یکسان` : "محل فایل"}</h3>
+          <h3>{isPage ? "نشانی" : item.paths.length > 1 ? `${item.paths.length.toLocaleString("fa-IR")} نسخهٔ یکسان` : "محل فایل"}</h3>
           <ul className="paths" dir="ltr">
             {item.paths.map((path) => (
               <li key={path}>{path}</li>
@@ -123,14 +133,23 @@ export function Detail({ item, onClose, onForget, onSimilar }: Props) {
         <section className="forget">
           {asking ? (
             <>
-              <p>این فایل و متنش از حافظه پاک می‌شود و دوباره خوانده نمی‌شود. خود فایل سر جایش می‌ماند.</p>
+              <p>
+                {isPage
+                  ? "از حافظه پاک می‌شود و دوباره خوانده نمی‌شود. تاریخچهٔ خود مرورگر دست نمی‌خورد."
+                  : "این فایل و متنش از حافظه پاک می‌شود و دوباره خوانده نمی‌شود. خود فایل سر جایش می‌ماند."}
+              </p>
               <button className="danger" onClick={() => attempt(onForget())}>
-                فراموش کن
+                {isPage ? "این صفحه را فراموش کن" : "فراموش کن"}
               </button>
+              {isPage && (
+                <button className="danger" onClick={() => attempt(onForget(siteOf(item.paths[0])))}>
+                  همهٔ <bdi>{siteOf(item.paths[0])}</bdi> را فراموش کن
+                </button>
+              )}
               <button onClick={() => setAsking(false)}>نگه دار</button>
             </>
           ) : (
-            <button onClick={() => setAsking(true)}>فراموش کردن این فایل</button>
+            <button onClick={() => setAsking(true)}>{isPage ? "فراموش کردن این صفحه" : "فراموش کردن این فایل"}</button>
           )}
         </section>
       </div>

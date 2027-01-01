@@ -14,6 +14,8 @@ import argparse
 import atexit
 import os
 import shutil
+import time
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +24,9 @@ from end_to_end import FRAME, LIBRARY, SCREEN_QUERIES
 from memory_os.config import Paths
 from memory_os.db import transaction
 from memory_os.engine import Engine
+from memory_os.ingest import browsers
+from memory_os.ingest.scanner import _record_page
+from memory_os.ingest.worker import TEXT_BATCH, _embed_texts, _parts_without_vector
 from memory_os.models.e5 import E5Embedder
 from memory_os.models.ocr import KetabOcr
 from memory_os.models.siglip import SiglipEmbedder
@@ -34,6 +39,7 @@ from text_retrieval import DATA as NOTES
 from text_retrieval import load as load_notes
 
 NOTE = "یادداشتی که درباره {} بود"
+PAGE = "سایتی که درباره {} بود"
 SETTINGS = {
     "no meaning": ((0.0, 0.0), (1.0, 0.0)),
     "equal": ((0.0, 1.0), (1.0, 1.0)),
@@ -54,11 +60,41 @@ def remember(function, key):
     return call
 
 
+def add_pages(conn, text_model) -> dict:
+    import pages
+
+    when, rows = datetime.now(), pages.load()
+    with transaction(conn):
+        for url, title in rows:
+            visit = browsers.Visit(browsers.clean(url), " ".join(title.split()), when)
+            _record_page(conn, visit, "history", 0)
+        todo = _parts_without_vector(conn, text_model)
+    start = time.perf_counter()
+    for i in range(0, len(todo), TEXT_BATCH):
+        _embed_texts(conn, text_model, todo[i : i + TEXT_BATCH])
+    print(f"{len(todo)} pages, {len(todo) / (time.perf_counter() - start):.0f} per second")
+    titles = [
+        (row["asset_id"], row["text"])
+        for row in conn.execute(
+            "SELECT p.asset_id, p.text FROM parts p JOIN assets a ON a.id = p.asset_id WHERE a.kind = 'page'"
+        )
+    ]
+    right = {
+        question: {i for i, text in titles if text.startswith(" ".join(start.split()))}
+        for question, start in pages.QUESTIONS.items()
+    }
+    return {
+        "pages": list(right.items()),
+        "pages, said": [(PAGE.format(q), ids) for q, ids in right.items()],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--questions", type=int, default=200)
     parser.add_argument("--extra", type=int, default=1000)
     parser.add_argument("--precision", default="q4f16")
+    parser.add_argument("--pages", action="store_true", help="add a browser history, see pages.py")
     parser.add_argument("--similarities", action="store_true")
     args = parser.parse_args()
 
@@ -96,6 +132,7 @@ def main() -> None:
             )
             note[key] = asset
 
+    page_sets = add_pages(conn, text_model) if args.pages else {}
     ids = {
         Path(r["path"]).name: r["asset_id"]
         for r in conn.execute("SELECT path, asset_id FROM locations")
@@ -111,14 +148,16 @@ def main() -> None:
         "held out": [(q, {note[text]}) for text, q in HELD_OUT],
         "held out, said": [(NOTE.format(q), {note[text]}) for text, q in HELD_OUT],
         "articles": [(q, {note[k] for k in right}) for q, right in questions],
+        **page_sets,
     }
     engine.embedder.embed_text = remember(engine.embedder.embed_text, str)
     engine.text_embedder.embed_query = remember(engine.text_embedder.embed_query, str)
     for index in (engine.looks, engine.meanings):
         index.nearest = remember(
-            index.nearest, lambda conn, vector, allowed, limit: vector.tobytes()
+            index.nearest,
+            lambda conn, vector, allowed, limit: (vector.tobytes(), len(allowed)),
         )
-    service._by_words = remember(service._by_words, lambda conn, words, only: tuple(words))
+    service._by_words = remember(service._by_words, lambda conn, words, only: (tuple(words), only))
     service.ids_in = remember(service.ids_in, lambda conn, only: only)
     service.parts_in = remember(service.parts_in, lambda conn, only: only)
 
@@ -138,8 +177,14 @@ def main() -> None:
 
     print("Found within the first 1, 3 and 10:", ", ".join(sets))
     measure("now", service.MEANING_WEIGHT)
+    if args.pages:
+        chosen = service.PAGE_SHARE
+        for service.PAGE_SHARE in (1.0, 0.9, 0.8, 0.7):
+            measure(f"page share {service.PAGE_SHARE}", service.MEANING_WEIGHT)
+        service.PAGE_SHARE = chosen
+        return
     for name, setting in SETTINGS.items():
-        measure(name, dict.fromkeys(("image", "document"), setting))
+        measure(name, dict.fromkeys(("image", "document", "page"), setting))
     if args.similarities:
         for kind, queries in sets.items():
             descriptions = [service.parse(q, service.date.today()).description for q, _ in queries]

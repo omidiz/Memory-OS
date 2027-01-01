@@ -97,7 +97,8 @@ class Categories:
 def _receipts(conn: sqlite3.Connection) -> set[int]:
     match = " OR ".join(f'"{word}"' for word in _RECEIPT)
     rows = conn.execute(
-        "SELECT p.asset_id, t.body FROM part_text t JOIN parts p ON p.id = t.rowid WHERE part_text MATCH ?",
+        """SELECT p.asset_id, t.body FROM part_text t JOIN parts p ON p.id = t.rowid
+           JOIN assets a ON a.id = p.asset_id WHERE part_text MATCH ? AND a.kind != 'page'""",
         (match,),
     )
     words = set(_RECEIPT)

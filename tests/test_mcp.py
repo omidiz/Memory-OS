@@ -2,13 +2,17 @@ import asyncio
 import base64
 import io
 import json
+from contextlib import closing
+from datetime import datetime
 
 import pytest
 from mcp import Client
 from PIL import Image
 
 from memory_os import library
+from memory_os.ingest import browsers
 from memory_os.mcp_server import PAGE, create_server
+from test_history import chrome
 from test_media import SIZE, film
 
 
@@ -92,3 +96,24 @@ def test_seeing(call, pictures):
     assert colour(call("view_item", item_id=paid["id"]))[0] > 150
     [note] = texts(call("search_memory", query="گربه", kind="document"))
     assert call("view_item", item_id=note["id"]).is_error
+
+
+def test_pages_of_a_browser_only_if_allowed(engine, tmp_path, monkeypatch):
+    address = "https://cats.example/food?key=secret"
+    path = chrome(tmp_path / "History", [(address, "غذای گربه", datetime.now())])
+    monkeypatch.setattr(browsers, "profiles", lambda: [browsers.Profile("Chrome", path)])
+    with closing(engine.connect()) as conn:
+        library.add_history(conn, path)
+    engine.index()
+
+    async def run(**options):
+        async with Client(create_server(engine, **options)) as client:
+            found = await client.call_tool("search_memory", {"query": "پیشی"})
+            return found, await client.call_tool("read_item", {"item_id": 1})
+
+    found, page = asyncio.run(run())
+    assert texts(found) == []
+    assert page.is_error
+    found, page = asyncio.run(run(history=True))
+    assert texts(found)[0]["address"] == "https://cats.example/food"
+    assert texts(page)[0]["paths"] == ["https://cats.example/food"]

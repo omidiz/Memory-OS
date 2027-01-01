@@ -1,4 +1,4 @@
-export type Kind = "image" | "document" | "video" | "audio";
+export type Kind = "image" | "document" | "video" | "audio" | "page";
 export type Item = {
   id: number;
   name: string;
@@ -13,7 +13,7 @@ export type Item = {
   thumb: boolean;
   note: string | null;
   taken_at: string;
-  date_source: "exif" | "filename" | "mtime";
+  date_source: "exif" | "filename" | "mtime" | "visit";
   text: string;
   snippet?: [text: string, match: boolean][];
   in_period?: boolean;
@@ -36,9 +36,14 @@ export const CATEGORIES: Record<string, string> = {
 };
 export type Status = {
   folders: string[];
-  counts: { pending: number; done: number; failed: number };
+  counts: { pending: number; done: number; failed: number; pages: number };
   progress: { running: boolean; done: number; total: number; error: string | null };
+  downloading: boolean;
+  can_quit: boolean;
 };
+
+export type Browser = { path: string; name: string; on: boolean; pages: number; error: string | null };
+export type Histories = { browsers: Browser[]; forgotten: string[] };
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
@@ -73,5 +78,11 @@ export const api = {
   forget: (id: number) => call<void>(`/api/assets/${id}`, { method: "DELETE" }),
   addFolder: (path: string) => call<void>("/api/folders", json("POST", { path })),
   removeFolder: (path: string) => call<void>("/api/folders", json("DELETE", { path })),
+  histories: () => call<Histories>("/api/histories"),
+  addHistory: (path: string) => call<void>("/api/histories", json("POST", { path })),
+  removeHistory: (path: string) => call<void>("/api/histories", json("DELETE", { path })),
+  forgetSite: (site: string) => call<void>("/api/sites/forgotten", json("POST", { site })),
+  allowSite: (site: string) => call<void>("/api/sites/forgotten", json("DELETE", { site })),
   index: () => call<void>("/api/index", { method: "POST" }),
+  quit: () => call<void>("/api/quit", { method: "POST" }),
 };

@@ -5,17 +5,20 @@ from __future__ import annotations
 import contextlib
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
 from memory_os import db, library
 from memory_os.config import Paths, worker_threads
-from memory_os.ingest.scanner import ScanReport, scan
+from memory_os.ingest.scanner import ScanReport, read_histories, scan
 from memory_os.ingest.watcher import Watcher
 from memory_os.ingest.worker import process_pending
 from memory_os.models.base import ImageEmbedder, OcrEngine, SpeechEngine, TextEmbedder
 from memory_os.search.categories import Categories
 from memory_os.search.vectors import VectorIndex
+
+HISTORY_PAUSE = 600.0  # seconds; every look at a browser copies its whole history
 
 
 def default_models() -> tuple[ImageEmbedder, OcrEngine, TextEmbedder, SpeechEngine]:
@@ -64,6 +67,7 @@ class Engine:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._again = False
+        self._history_due = 0.0
         self._thread: threading.Thread | None = None
         self.watcher: Watcher | None = None
 
@@ -78,6 +82,9 @@ class Engine:
             if self.watcher:  # before reading, so that no change falls between the two
                 self.watcher.sync(library.folders(conn))
             report = scan(conn, self.paths)
+            if time.monotonic() >= self._history_due:
+                self._history_due = time.monotonic() + HISTORY_PAUSE
+                read_histories(conn, self.paths)
             process_pending(
                 conn,
                 self.paths,
@@ -106,13 +113,16 @@ class Engine:
 
     def watch(self) -> None:
         """Index now, and again whenever files change."""
-        self.watcher = Watcher(self.index_in_background)
+        self.watcher = Watcher(lambda: self.index_in_background(files_only=True))
         self.watcher.start()
         self.index_in_background()
 
-    def index_in_background(self) -> None:
-        """Start indexing, or make the current run look again when it is finished."""
+    def index_in_background(self, files_only: bool = False) -> None:
+        """Start indexing, or make the current run look again when it is finished. ``files_only`` lets the histories of
+        browsers wait if they were read a moment ago."""
         with self._lock:
+            if not files_only:
+                self._history_due = 0.0
             if self.progress.running:
                 self._again = True
                 return

@@ -38,7 +38,8 @@ SIDE = 1024  # pixels
 Id = Annotated[int, Field(description="The id of a search result")]
 
 
-def create_server(engine: Engine) -> MCPServer:
+def create_server(engine: Engine, history: bool = False) -> MCPServer:
+    """``history``: whether pages from browsers may be found and read too."""
     server = MCPServer(
         "memory-os", title="Memory OS", instructions=INSTRUCTIONS, log_level="WARNING"
     )
@@ -53,7 +54,7 @@ def create_server(engine: Engine) -> MCPServer:
 
     def known(conn: sqlite3.Connection, item_id: int) -> dict:
         item = library.describe(conn, item_id)
-        if item is None:
+        if item is None or (item["kind"] == "page" and not history):
             raise ValueError("There is no item with this id")
         return item
 
@@ -61,8 +62,8 @@ def create_server(engine: Engine) -> MCPServer:
     def search_memory(
         query: Annotated[str, Field(description="What to look for", min_length=1, max_length=500)],
         kind: Annotated[
-            Literal["image", "document", "video", "audio"] | None,
-            Field(description="Only this kind"),
+            Literal["image", "document", "video", "audio", "page"] | None,
+            Field(description="Only this kind; a page is one that the user visited in a browser"),
         ] = None,
         start: Annotated[date | None, Field(description="Nothing older than this day")] = None,
         end: Annotated[date | None, Field(description="Nothing newer than this day")] = None,
@@ -73,7 +74,7 @@ def create_server(engine: Engine) -> MCPServer:
         period = Period(start or date.min, end or date.max) if start or end else None
         with connection() as conn:
             hits = service.search(
-                conn, engine, query, only=service.Filter(period, kind), limit=limit
+                conn, engine, query, only=service.Filter(period, kind, pages=history), limit=limit
             ).hits
             found = []
             for hit in hits:
@@ -86,6 +87,7 @@ def create_server(engine: Engine) -> MCPServer:
                     "kind": item["kind"],
                     "name": item["name"],
                     "date": item["taken_at"][:10],
+                    "address": _address(item["paths"][0]) if item["kind"] == "page" else None,
                     "page": item["page"] if hit.part_id else None,
                     "seconds": hit.time,
                     "text": text if hit.part_id else None,
@@ -122,7 +124,9 @@ def create_server(engine: Engine) -> MCPServer:
             "name": item["name"],
             "kind": item["kind"],
             "date": item["taken_at"][:10],
-            "paths": item["paths"],
+            "paths": list(dict.fromkeys(map(_address, item["paths"])))
+            if item["kind"] == "page"
+            else item["paths"],
             "text": text[offset : offset + PAGE],
         }
         if len(text) > offset + PAGE:
@@ -156,3 +160,8 @@ def create_server(engine: Engine) -> MCPServer:
         return Image(data=buffer.getvalue(), format="jpeg")
 
     return server
+
+
+def _address(url: str) -> str:
+    """Without what comes after "?": it can hold keys to an account, which the assistant has no use for."""
+    return url.partition("#")[0].partition("?")[0]

@@ -5,10 +5,11 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # assets: one row per distinct file content; locations: every path that content was seen at. A moved file is
-# therefore never processed twice, and exact duplicates are simply assets with several locations.
+# therefore never processed twice, and exact duplicates are simply assets with several locations. A page from the history
+# of a browser is an asset too: its site and title stand in for the content, and its addresses are the locations.
 # parts: the text of an asset. An image has at most one part; a document has several, each from one page; a video or
 # sound file has one for every few sentences, with the time of each line.
 #
@@ -59,11 +60,20 @@ CREATE TABLE reading (           -- how far an unfinished video or sound file ha
   sound REAL NOT NULL DEFAULT 0
 );
 """
+HISTORY = """
+ALTER TABLE locations ADD COLUMN source TEXT;  -- of a page: the history it comes from
+CREATE INDEX locations_source ON locations (source);
+CREATE TABLE histories (         -- of browsers that a person has switched on
+  path TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  error TEXT                     -- why it could not be read the last time
+);
+"""
 ASSETS = """
 CREATE TABLE assets (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   sha256 TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image', 'document', 'video', 'audio')),
+  kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image', 'document', 'video', 'audio', 'page')),
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'failed')),
   error TEXT,                    -- why it failed, or what was left out
   width INTEGER,
@@ -71,7 +81,8 @@ CREATE TABLE assets (
   pages INTEGER,
   fingerprint INTEGER,           -- see search/duplicates.py
   taken_at TEXT NOT NULL,        -- local time, ISO 8601, no zone
-  date_source TEXT NOT NULL CHECK (date_source IN ('exif', 'filename', 'mtime')),  -- exif: any date in the file
+  date_source TEXT NOT NULL      -- exif: any date in the file
+    CHECK (date_source IN ('exif', 'filename', 'mtime', 'visit')),
   seconds REAL                   -- length of a video or sound file
 );
 CREATE INDEX assets_taken_at ON assets (taken_at);
@@ -102,7 +113,25 @@ CREATE TABLE embeddings (        -- what images look like
     + PARTS
     + CORRECTIONS
     + MEDIA
+    + HISTORY
 )
+
+
+def _rebuild_assets(*added: str) -> str:
+    """SQLite cannot change a CHECK, so the table is made anew. Rows that refer to it stay as they are, because foreign
+    keys are off during an upgrade."""
+    names = (
+        "id, sha256, kind, status, error, width, height, pages, fingerprint, taken_at, date_source"
+    )
+    columns = ", ".join([names, *added])
+    table, *indexes = ASSETS.split("CREATE INDEX")
+    return f"""{table.replace("TABLE assets", "TABLE new_assets")}
+INSERT INTO new_assets ({columns}) SELECT {columns} FROM assets;
+DROP TABLE assets;
+ALTER TABLE new_assets RENAME TO assets;
+{"".join(f"CREATE INDEX{index}" for index in indexes)}"""
+
+
 MIGRATIONS = {
     1: """
 ALTER TABLE assets ADD COLUMN kind TEXT NOT NULL DEFAULT 'image' CHECK (kind IN ('image', 'document'));
@@ -118,21 +147,8 @@ DROP TABLE asset_text;
 ALTER TABLE assets DROP COLUMN ocr_text;
 """,
     2: "ALTER TABLE assets ADD COLUMN fingerprint INTEGER;" + CORRECTIONS,
-    # SQLite cannot change a CHECK, so the table is made anew. Rows that refer to it stay as they are, because foreign
-    # keys are off during an upgrade.
-    3: """
-"""
-    + ASSETS.replace("TABLE assets", "TABLE new_assets").split("CREATE INDEX")[0]
-    + """
-INSERT INTO new_assets
-  (id, sha256, kind, status, error, width, height, pages, fingerprint, taken_at, date_source)
-  SELECT id, sha256, kind, status, error, width, height, pages, fingerprint, taken_at, date_source FROM assets;
-DROP TABLE assets;
-ALTER TABLE new_assets RENAME TO assets;
-CREATE INDEX assets_taken_at ON assets (taken_at);
-CREATE INDEX assets_status ON assets (status);
-"""
-    + MEDIA,
+    3: _rebuild_assets() + MEDIA,
+    4: _rebuild_assets("seconds") + HISTORY,
 }
 
 

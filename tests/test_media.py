@@ -200,7 +200,7 @@ def test_a_video_forgotten_while_it_is_read(engine, conn, folder):
     engine.speech.listen = listen
     engine.index()
     other.close()
-    assert library.counts(conn) == {"pending": 0, "done": 1, "failed": 0}
+    assert library.counts(conn) == {"pending": 0, "done": 1, "failed": 0, "pages": 0}
     assert rows(conn, "scenes") == 0
     assert not list(engine.paths.thumbs.rglob("*.webp"))
 

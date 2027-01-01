@@ -36,10 +36,12 @@ MEANING_WEIGHT = {
     "document": ((0.82, 0.7), (0.85, 0.98), (0.90, 2.0)),
     "image": ((0.83, 0.0), (0.85, 0.98), (0.90, 2.0)),
 }
-MEANING_WEIGHT["video"] = MEANING_WEIGHT["audio"] = MEANING_WEIGHT["document"]
+for _kind in ("video", "audio", "page"):
+    MEANING_WEIGHT[_kind] = MEANING_WEIGHT["document"]
 KIND_BOOST = (
     2.0  # "the photo that ..." or "the note about ..." in the query; a preference, like the period
 )
+PAGE_SHARE = 0.8  # a page was only visited, a file was kept; not if the request asks for a page
 PERIOD_BOOST = (
     1.5  # dates of copied files are unreliable, so a date in the query lifts results but hides none
 )
@@ -50,18 +52,24 @@ class Filter:
     """Chosen by the person, so it hides everything else. A period written in the query is just a preference."""
 
     period: Period | None = None
-    kind: str | None = None  # "image", "document", "video" or "audio"
+    kind: str | None = None  # "image", "document", "video", "audio" or "page"
     assets: frozenset[int] | None = None
+    pages: bool = True  # whether pages from a browser may be among the results
 
     SQL = (
-        "a.taken_at >= ? AND a.taken_at < ? AND a.kind LIKE ?"
+        "a.taken_at >= ? AND a.taken_at < ? AND a.kind LIKE ? AND (? OR a.kind != 'page')"
         " AND (? IS NULL OR a.id IN (SELECT value FROM json_each(?)))"
     )
 
     @property
-    def values(self) -> tuple[str | None, ...]:
+    def values(self) -> tuple[str | int | None, ...]:
         assets = None if self.assets is None else json.dumps(sorted(self.assets))
-        return (*bounds(self.period), self.kind or "%", assets, assets or "[]")
+        return (*bounds(self.period), self.kind or "%", self.pages, assets, assets or "[]")
+
+    @property
+    def files(self) -> Filter:
+        """For looking around without a question, where thousands of pages would bury the files."""
+        return replace(self, pages=self.pages and self.kind == "page")
 
 
 @dataclass(frozen=True)
@@ -98,49 +106,82 @@ def search(
             ids = list(dict.fromkeys([*first, *ids]))[:limit]
         return Results(query, [Hit(i, 0.0, True) for i in ids])
 
+    # Pages from a browser can outnumber the files by far, so they are ranked apart and cannot push a file down a ranking.
+    meaning = engine.text_embedder.embed_query(query.description)
+    texts = _rank_texts(conn, engine, query, meaning, replace(only, pages=False))
+    if only.pages and only.kind in (None, "page"):
+        texts |= _rank_texts(conn, engine, query, meaning, replace(only, kind="page"))
+    look = engine.embedder.embed_text(query.description)
+    looks, scene_of = _looks(conn, engine, look, only)
+    alike = by_rank(dict.fromkeys(looks, 1.0))
+
+    dated = ids_in(conn, Filter(query.period)) if query.period else set()
+    preferred = ids_in(conn, Filter(kind=query.kind)) if query.kind else set()
+    hits = []
+    for asset in texts.keys() | alike.keys():
+        text, by_look = texts.get(asset, _NO_TEXT), alike.get(asset, 0.0)
+        score = text.by_words + max(text.by_meaning, by_look)
+        score *= PERIOD_BOOST if asset in dated else 1
+        score *= KIND_BOOST if asset in preferred else 1
+        score *= PAGE_SHARE if text.is_page and query.kind != "page" else 1
+        part = text.with_words
+        if part is None and text.by_meaning > 0 and text.by_meaning >= by_look:
+            part = text.with_meaning
+        scene = scene_of.get(asset)
+        if scene is not None and by_look > max(text.by_words, text.by_meaning):
+            part = None  # a stray word that was said must not lead away from the scene
+        elif part is not None:
+            scene = None
+        matched = text.matched if part is not None and part == text.with_words else ()
+        hits.append(Hit(asset, score, asset in dated, part, bool(matched), matched, scene))
+    hits = sorted(hits, key=lambda hit: (-hit.score, hit.asset_id))[:limit]
+    return Results(query, [_with_time(conn, hit) for hit in hits])
+
+
+@dataclass(frozen=True)
+class _Text:
+    """How well the text of an asset fits, by its words and by its meaning, and which parts of it do."""
+
+    by_words: float = 0.0
+    by_meaning: float = 0.0
+    with_words: int | None = None
+    with_meaning: int | None = None
+    matched: tuple[str, ...] = ()
+    is_page: bool = False
+
+
+_NO_TEXT = _Text()
+
+
+def _rank_texts(
+    conn: sqlite3.Connection, engine: Engine, query: Query, meaning: np.ndarray, only: Filter
+) -> dict[int, _Text]:
     parts = parts_in(conn, only)
     words = _by_words(conn, query.keywords, only)
     word_parts = _best_parts(words, parts)
-    coverage = {
-        asset: TEXT_WEIGHT * (len(words[part]) / len(query.keywords)) ** 3
-        for asset, part in word_parts.items()
-    }
-    meanings = engine.meanings.nearest(
-        conn,
-        engine.text_embedder.embed_query(query.description),
-        parts,
-        CANDIDATES * PARTS_PER_ASSET,
+    named = by_rank(
+        {
+            asset: TEXT_WEIGHT * (len(words[part]) / len(query.keywords)) ** 3
+            for asset, part in word_parts.items()
+        }
     )
+    meanings = engine.meanings.nearest(conn, meaning, parts, CANDIDATES * PARTS_PER_ASSET)
     meaning_parts = _best_parts(meanings, parts)
     kinds = dict(map(tuple, conn.execute("SELECT id, kind FROM assets")))
     similar = by_rank(
         {a: _meaning_weight(meanings[p], kinds.get(a, "image")) for a, p in meaning_parts.items()}
     )
-    look = engine.embedder.embed_text(query.description)
-    looks, scene_of = _looks(conn, engine, look, only)
-    alike = by_rank(dict.fromkeys(looks, 1.0))
-    named = by_rank(coverage)
-
-    dated = ids_in(conn, Filter(query.period)) if query.period else set()
-    preferred = ids_in(conn, Filter(kind=query.kind)) if query.kind else set()
-    hits = []
-    for asset in named.keys() | similar.keys() | alike.keys():
-        by_meaning, by_look = similar.get(asset, 0.0), alike.get(asset, 0.0)
-        score = named.get(asset, 0.0) + max(by_meaning, by_look)
-        score *= PERIOD_BOOST if asset in dated else 1
-        score *= KIND_BOOST if asset in preferred else 1
-        part = word_parts.get(asset)
-        if part is None and by_meaning > 0 and by_meaning >= by_look:
-            part = meaning_parts[asset]
-        scene = scene_of.get(asset)
-        if scene is not None and by_look > max(named.get(asset, 0.0), by_meaning):
-            part = None  # a stray word that was said must not lead away from the scene
-        elif part is not None:
-            scene = None
-        matched = tuple(words.get(part, ()))
-        hits.append(Hit(asset, score, asset in dated, part, bool(matched), matched, scene))
-    hits = sorted(hits, key=lambda hit: (-hit.score, hit.asset_id))[:limit]
-    return Results(query, [_with_time(conn, hit) for hit in hits])
+    return {
+        asset: _Text(
+            named.get(asset, 0.0),
+            similar.get(asset, 0.0),
+            word_parts.get(asset),
+            meaning_parts.get(asset),
+            tuple(words.get(word_parts.get(asset), ())),
+            kinds.get(asset) == "page",
+        )
+        for asset in named.keys() | similar.keys()
+    }
 
 
 def _looks(
@@ -191,7 +232,7 @@ def _meaning_weight(similarity: float, kind: str) -> float:
 def similar_to(
     conn: sqlite3.Connection, engine: Engine, asset_id: int, limit: int = 60
 ) -> list[int]:
-    """Images or videos that look alike, or documents or recordings about the same things."""
+    """Images or videos that look alike, or documents, recordings or pages about the same things."""
     kind = conn.execute("SELECT kind FROM assets WHERE id = ?", (asset_id,)).fetchone()["kind"]
     only = Filter(kind=kind)
     source, model = {
@@ -275,11 +316,11 @@ def recent(
     period: Period | None = None,
     offset: int = 0,
 ) -> list[int]:
-    """Newest first."""
+    """Newest first. Pages only if they are asked for."""
     rows = conn.execute(
         f"""SELECT a.id FROM assets a WHERE {Filter.SQL} AND a.taken_at >= ? AND a.taken_at < ? AND a.status = 'done'
             ORDER BY a.taken_at DESC, a.id DESC LIMIT ? OFFSET ?""",
-        (*only.values, *bounds(period), limit, offset),
+        (*only.files.values, *bounds(period), limit, offset),
     )
     return [row["id"] for row in rows]
 
@@ -290,7 +331,7 @@ def timeline(conn: sqlite3.Connection, only: Filter) -> list[dict]:
     rows = conn.execute(
         f"""SELECT substr(a.taken_at, 1, 10) AS day, count(*) AS n FROM assets a
             WHERE {Filter.SQL} AND a.status = 'done' GROUP BY day""",
-        only.values,
+        only.files.values,
     )
     for row in rows:
         day = jdatetime.date.fromgregorian(date=date.fromisoformat(row["day"]))

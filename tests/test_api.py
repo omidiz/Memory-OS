@@ -1,6 +1,7 @@
 import io
 import shutil
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -8,11 +9,18 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from memory_os.api import create_app
+from memory_os.ingest import browsers
+from test_history import chrome
 from test_media import SIZE, film
 
 BASE = "http://127.0.0.1:8765"
 OURS = {"origin": BASE}
 DATA = Path(__file__).parent / "data"
+
+
+def wait(client):
+    while client.get("/api/status").json()["progress"]["running"]:
+        time.sleep(0.02)
 
 
 @pytest.fixture
@@ -210,3 +218,52 @@ def test_videos_play_from_the_moment_that_was_found(signed_in, engine, pictures)
     assert signed_in.get(f"/api/assets/{picture['id']}/frame?time=0").status_code == 404
     (pictures / "trip.mkv").write_bytes(b"damaged since")
     assert signed_in.get(f"{url}/frame", params={"time": 1}).status_code == 422
+
+
+def test_switching_on_a_browser(client, engine, tmp_path, monkeypatch):
+    now = datetime.now()
+    path = chrome(
+        tmp_path / "History",
+        [("https://cats.example/a", "غذای گربه", now), ("https://cars.example/", "ماشین", now)],
+    )
+    monkeypatch.setattr(browsers, "profiles", lambda: [browsers.Profile("Chrome", path)])
+    client.get("/?token=secret")
+    [found] = client.get("/api/histories").json()["browsers"]
+    assert found == {"path": str(path), "name": "Chrome", "on": False, "pages": 0, "error": None}
+
+    def change(method, where, **body):
+        return client.request(method, where, json=body, headers=OURS).status_code
+
+    assert change("POST", "/api/histories", path=str(engine.paths.db)) == 400
+    assert change("POST", "/api/histories", path=str(path)) == 204
+    wait(client)
+    status = client.get("/api/status").json()["counts"]
+    assert (status["done"], status["pages"]) == (0, 2)
+    page = client.get("/api/search", params={"q": "پیشی"}).json()["items"][0]
+    assert (page["kind"], page["name"]) == ("page", "غذای گربه")
+    assert client.get(f"/api/assets/{page['id']}/file").status_code == 404
+    assert client.get("/api/search").json()["items"] == []
+    assert len(client.get("/api/search", params={"kind": "page"}).json()["items"]) == 2
+    assert change("POST", "/api/sites/forgotten", site="nothing") == 400
+    assert change("POST", "/api/sites/forgotten", site="cats.example") == 204
+    assert client.get("/api/histories").json()["forgotten"] == ["cats.example"]
+    assert client.get("/api/status").json()["counts"]["pages"] == 1
+    assert change("DELETE", "/api/sites/forgotten", site="cats.example") == 204
+    wait(client)
+    assert client.get("/api/status").json()["counts"]["pages"] == 2
+    assert change("DELETE", "/api/histories", path=str(path)) == 204
+    wait(client)
+    assert client.get("/api/status").json()["counts"]["pages"] == 0
+
+
+def test_stopping_from_the_page(client, engine):
+    client.get("/?token=secret")
+    assert client.post("/api/quit", headers=OURS).status_code == 501
+    stopped = []
+    app = create_app(engine, "secret", 8765, lambda: stopped.append(True))
+    other = TestClient(app, base_url=BASE, follow_redirects=False)
+    other.get("/?token=secret")
+    assert other.post("/api/quit").status_code == 403
+    assert not stopped
+    assert other.post("/api/quit", headers=OURS).status_code == 204
+    assert stopped

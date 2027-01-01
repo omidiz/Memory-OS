@@ -49,8 +49,8 @@ def process_pending(
     should_stop: Callable[[], bool] = lambda: False,
     should_pause: Callable[[], bool] = lambda: False,
 ) -> int:
-    """Newest first, since those are searched most, but videos and sound last, since they take so long. Also fills in
-    vectors that another model made before.
+    """Newest first, since those are searched most, but videos and sound last, since they take so long. Before those
+    come texts without a vector: pages from a browser, and everything after a change of the model.
 
     ``should_pause`` is asked only while a video or sound file is read: something quicker may be waiting. The next call
     goes on where this one stopped."""
@@ -64,15 +64,22 @@ def process_pending(
         (embedder.model_id,),
     ).fetchall()
     _add_fingerprints(conn, paths)
-    older = _parts_without_vector(conn, text_embedder)
-    total = len(todo) + len(older)
-    if total:  # outside the loop: a failed download is no fault of the files
-        for model in (embedder, ocr, text_embedder):
-            model.download()
-    for done, row in enumerate(todo):
+    texts = _parts_without_vector(conn, text_embedder)
+    quick = [row for row in todo if row["kind"] not in ("video", "audio")]
+    batches = [texts[i : i + TEXT_BATCH] for i in range(0, len(texts), TEXT_BATCH)]
+    total, done = len(todo) + len(texts), 0
+    # Outside the loop: a failed download is no fault of the files.
+    for model in (embedder, ocr, text_embedder) if todo else (text_embedder,) if texts else ():
+        model.download()
+    for row in [*quick, *batches, *todo[len(quick) :]]:
         on_progress(done, total)
         if should_stop():
             return done
+        if isinstance(row, list):
+            _embed_texts(conn, text_embedder, row)
+            done += len(row)
+            continue
+        done += 1
         try:
             if row["status"] == "done" and row["kind"] == "image":
                 _embed_again(conn, embedder, row["id"])
@@ -81,7 +88,7 @@ def process_pending(
             elif row["kind"] in ("video", "audio"):
                 reader = _MediaReader(conn, paths, embedder, ocr, text_embedder, speech, row)
                 reader.read(
-                    lambda share, done=done: on_progress(done + share, total),
+                    lambda share, done=done: on_progress(done - 1 + share, total),
                     lambda: should_stop() or should_pause(),
                 )
             elif row["kind"] == "document":
@@ -91,31 +98,31 @@ def process_pending(
         except FileNotFoundError:
             continue  # moved or deleted since the scan; the next scan sorts it out
         except documents.Interrupted:
-            return done
+            return done - 1
         except (sqlite3.Error, ModelUnavailable):
             raise
         except (documents.DocumentError, media.MediaError) as error:
             _fail(conn, row["id"], str(error))
         except Exception as error:  # one damaged file must not stop the rest
             _fail(conn, row["id"], f"{type(error).__name__}: {error}")
-    for start in range(0, len(older), TEXT_BATCH):
-        on_progress(len(todo) + start, total)
-        if should_stop():
-            return len(todo) + start
-        batch = older[start : start + TEXT_BATCH]
-        vectors = text_embedder.embed_passages([row["text"] for row in batch])
-        with transaction(conn):
-            # The part may have been forgotten in the meantime.
-            conn.executemany(
-                """INSERT OR REPLACE INTO part_vectors (part_id, model_id, vector)
-                   SELECT id, ?, ? FROM parts WHERE id = ?""",
-                [
-                    (text_embedder.model_id, v.tobytes(), r["id"])
-                    for r, v in zip(batch, vectors, strict=True)
-                ],
-            )
     on_progress(total, total)
     return total
+
+
+def _embed_texts(
+    conn: sqlite3.Connection, text_embedder: TextEmbedder, parts: list[sqlite3.Row]
+) -> None:
+    vectors = text_embedder.embed_passages([part["text"] for part in parts])
+    with transaction(conn):
+        # The part may have been forgotten in the meantime.
+        conn.executemany(
+            """INSERT OR REPLACE INTO part_vectors (part_id, model_id, vector)
+               SELECT id, ?, ? FROM parts WHERE id = ?""",
+            [
+                (text_embedder.model_id, v.tobytes(), part["id"])
+                for part, v in zip(parts, vectors, strict=True)
+            ],
+        )
 
 
 class ModelUnavailable(Exception):

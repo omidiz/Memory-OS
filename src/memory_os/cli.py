@@ -10,7 +10,7 @@ from typing import Annotated
 
 import typer
 
-from memory_os import db, library
+from memory_os import db, desktop, library
 from memory_os.config import default_paths
 from memory_os.engine import Engine, default_models
 
@@ -44,13 +44,40 @@ def add(path: PathArg) -> None:
 
 
 @app.command()
+def browsers(
+    on: Annotated[str, typer.Option(help="Name of a browser whose history may be read")] = "",
+    off: Annotated[str, typer.Option(help="Name of a browser to erase from the index")] = "",
+) -> None:
+    """List the browsers on this computer, and choose whose history can be searched. None is read unless you say so."""
+    paths, conn = _connect()
+    for name, switch_on in ((on, True), (off, False)):
+        if not name:
+            continue
+        found = [b for b in library.histories(conn) if b["name"].lower() == name.lower()]
+        if not found:
+            raise typer.BadParameter(f"no browser is called {name}; run `memory-os browsers`")
+        for browser in found:
+            if switch_on:
+                library.add_history(conn, Path(browser["path"]))
+            else:
+                library.remove_history(conn, paths, Path(browser["path"]))
+    for browser in library.histories(conn):
+        state = f"on, {browser['pages']} pages" if browser["on"] else "off"
+        typer.echo(f"{browser['name']}: {state}  ({browser['path']})")
+        if browser["error"]:
+            typer.echo(f"  could not be read: {browser['error']}", err=True)
+    if on:
+        typer.echo("Run `index` (or `serve`) to read it")
+
+
+@app.command()
 def index() -> None:
     """Read new and changed files. Safe to interrupt: it continues where it stopped."""
     engine = Engine(default_paths(), *default_models())
 
     def show(done: float, total: int) -> None:
         if total:
-            typer.echo(f"\r{done:.1f}/{total} files", nl=done == total, err=True)
+            typer.echo(f"\r{done:.1f}/{total} items", nl=done == total, err=True)
 
     try:
         report = engine.index(show)
@@ -106,32 +133,56 @@ def serve(
     token = secrets.token_urlsafe(32)
     url = f"http://127.0.0.1:{port}/?token={token}"
     typer.echo(f"Memory OS is at {url}\nThe link is private to this run. Press Ctrl+C to stop.")
-    engine.warm_up()
-    engine.watch()
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        # No access log: it would write every search to the terminal.
-        uvicorn.run(
-            create_app(engine, token, port),
+
+    def quit_() -> None:
+        server.should_exit = True
+
+    # No access log: it would write every search to the terminal.
+    server = uvicorn.Server(
+        uvicorn.Config(
+            create_app(engine, token, port, quit_),
             host=host,
             port=port,
             log_level="warning",
             access_log=False,
         )
+    )
+    desktop.remember_session(engine.paths, url)
+    engine.warm_up()
+    engine.watch()
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.run()
     finally:
+        desktop.session_file(engine.paths).unlink(missing_ok=True)
         engine.close()
 
 
 @app.command()
-def mcp() -> None:
+def shortcut(
+    remove: Annotated[bool, typer.Option("--remove", help="Take it away again")] = False,
+) -> None:
+    """Put Memory OS in the menu of your system, so that it starts without a terminal."""
+    if remove:
+        typer.echo("Removed" if desktop.remove_shortcut() else "There was none")
+    else:
+        typer.echo(f"Added {desktop.add_shortcut()}")
+
+
+@app.command()
+def mcp(
+    with_history: Annotated[
+        bool, typer.Option("--with-history", help="Let it search pages from your browsers too")
+    ] = False,
+) -> None:
     """Let an AI assistant search your index (Model Context Protocol, over stdin and stdout). The assistant starts this
     itself. What it reads is sent to wherever the assistant runs."""
     from memory_os.mcp_server import create_server
 
     engine = Engine(default_paths(), *default_models())
     engine.warm_up()
-    create_server(engine).run()
+    create_server(engine, with_history).run()
 
 
 @app.command()
@@ -156,6 +207,24 @@ def forget(path: PathArg) -> None:
 
 
 @app.command()
+def forget_site(
+    site: Annotated[str, typer.Argument(help="For example: example.com")],
+    undo: Annotated[bool, typer.Option("--undo", help="Allow it again")] = False,
+) -> None:
+    """Erase all pages of a site that came from a browser, and never remember one again."""
+    paths, conn = _connect()
+    try:
+        if undo:
+            typer.echo(
+                "Allowed again" if library.allow_site(conn, site) else "It was not forgotten"
+            )
+        else:
+            typer.echo(f"Forgot {library.forget_site(conn, paths, site)} pages")
+    except ValueError as error:
+        raise typer.BadParameter("this is not the address of a site") from error
+
+
+@app.command()
 def purge(yes: Annotated[bool, typer.Option("--yes", help="Do not ask")] = False) -> None:
     """Delete the whole index. Your own files are kept."""
     paths = default_paths()
@@ -174,5 +243,6 @@ def download() -> None:
 
 
 if sys.platform == "win32":  # the default Windows code page cannot print Persian
-    sys.stdout.reconfigure(encoding="utf-8")
-    sys.stderr.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:  # a program without a terminal has none
+            stream.reconfigure(encoding="utf-8")

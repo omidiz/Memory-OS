@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import date
 from enum import Enum
 from pathlib import Path
@@ -21,12 +21,13 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from memory_os import library
 from memory_os.engine import Engine
 from memory_os.ingest import documents, media
 from memory_os.ingest.worker import THUMB_SIDE
+from memory_os.models import hub
 from memory_os.query_dates import Period
 from memory_os.search import categories, duplicates, service
 from memory_os.search.query import snippet
@@ -57,7 +58,13 @@ class FolderIn(BaseModel):
     path: str
 
 
-def create_app(engine: Engine, token: str, port: int) -> FastAPI:
+class SiteIn(BaseModel):
+    site: Annotated[str, Field(max_length=500)]
+
+
+def create_app(
+    engine: Engine, token: str, port: int, on_quit: Callable[[], None] | None = None
+) -> FastAPI:
     app = FastAPI(title="Memory OS", docs_url=None, redoc_url=None, openapi_url=None)
     hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
     origins = {f"http://{host}" for host in hosts}
@@ -109,7 +116,7 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
         conn: Conn,
         start: date | None = None,
         end: date | None = None,
-        kind: Literal["image", "document", "video", "audio"] | None = None,
+        kind: Literal["image", "document", "video", "audio", "page"] | None = None,
         category: Category | None = None,
     ) -> service.Filter:
         period = Period(start or date.min, end or date.max) if start or end else None
@@ -290,6 +297,8 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
             "folders": [str(f) for f in library.folders(conn)],
             "counts": library.counts(conn),
             "progress": vars(engine.progress),
+            "downloading": bool(hub.downloading),
+            "can_quit": on_quit is not None,
         }
 
     @app.post("/api/folders", status_code=204)
@@ -304,9 +313,45 @@ def create_app(engine: Engine, token: str, port: int) -> FastAPI:
     def remove_folder(conn: Conn, folder: FolderIn) -> None:
         library.forget_path(conn, engine.paths, Path(folder.path))
 
+    @app.get("/api/histories")
+    def histories(conn: Conn) -> dict:
+        return {"browsers": library.histories(conn), "forgotten": library.forgotten_sites(conn)}
+
+    @app.post("/api/histories", status_code=204)
+    def add_history(conn: Conn, history: FolderIn) -> None:
+        try:
+            library.add_history(conn, Path(history.path))
+        except ValueError as error:
+            raise HTTPException(400, error.args[0]) from error
+        engine.index_in_background()
+
+    @app.delete("/api/histories", status_code=204)
+    def remove_history(conn: Conn, history: FolderIn) -> None:
+        library.remove_history(conn, engine.paths, Path(history.path))
+        engine.index_in_background()  # another browser may know some of the same pages
+
+    @app.post("/api/sites/forgotten", status_code=204)
+    def forget_site(conn: Conn, body: SiteIn) -> None:
+        try:
+            library.forget_site(conn, engine.paths, body.site)
+        except ValueError as error:
+            raise HTTPException(400, error.args[0]) from error
+
+    @app.delete("/api/sites/forgotten", status_code=204)
+    def allow_site(conn: Conn, body: SiteIn) -> None:
+        library.allow_site(conn, body.site)
+        engine.index_in_background()
+
     @app.post("/api/index", status_code=202)
     def index() -> None:
         engine.index_in_background()
+
+    @app.post("/api/quit", status_code=204)
+    def quit_() -> None:
+        """Started from a menu, there is no terminal in which to stop it."""
+        if on_quit is None:
+            raise HTTPException(501)
+        on_quit()
 
     if STATIC.is_dir():
         app.mount("/", StaticFiles(directory=STATIC, html=True))

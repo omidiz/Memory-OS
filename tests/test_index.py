@@ -83,7 +83,7 @@ def test_an_interrupted_run_continues(engine, conn, pictures, draw):
         engine.speech,
         should_stop=lambda: next(calls),
     )
-    assert library.counts(conn) == {"pending": 3, "done": 2, "failed": 0}
+    assert library.counts(conn) == {"pending": 3, "done": 2, "failed": 0, "pages": 0}
     engine.index()
     assert library.counts(conn)["done"] == 5
     assert engine.embedder.embedded == 5
@@ -94,7 +94,7 @@ def test_a_damaged_file_does_not_stop_the_rest(engine, conn, pictures, draw):
     draw(pictures / "good.png")
     library.add_folder(conn, engine.paths, pictures)
     engine.index()
-    assert library.counts(conn) == {"pending": 0, "done": 1, "failed": 1}
+    assert library.counts(conn) == {"pending": 0, "done": 1, "failed": 1, "pages": 0}
 
 
 def test_a_new_model_re_embeds_without_reading_the_text_again(engine, conn, pictures, draw):
@@ -178,7 +178,7 @@ def test_a_failed_download_is_not_blamed_on_the_images(engine, conn, pictures, d
     monkeypatch.setattr(engine.embedder, "download", offline)
     with pytest.raises(ConnectionError):
         engine.index()
-    assert library.counts(conn) == {"pending": 1, "done": 0, "failed": 0}
+    assert library.counts(conn) == {"pending": 1, "done": 0, "failed": 0, "pages": 0}
     monkeypatch.undo()
     engine.index()
     assert library.counts(conn)["done"] == 1

@@ -64,7 +64,7 @@ def test_every_kind_of_document_is_found_at_its_page(engine, conn, pictures):
         "فهرست مهمان‌ها".replace("\u200c", " ").replace("ی", "ي").encode("cp1256")
     )
     engine.index()
-    assert library.counts(conn) == {"pending": 0, "done": 5, "failed": 0}
+    assert library.counts(conn) == {"pending": 0, "done": 5, "failed": 0, "pages": 0}
     assert find(conn, engine, "دوپامین سروتونین")[0] == ("text.pdf", 2)
     assert find(conn, engine, "قرارداد اجاره")[0] == ("text.pdf", 1)
     assert find(conn, engine, "داروخانه")[0] == ("scan.pdf", 2)
